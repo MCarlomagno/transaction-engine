@@ -24,27 +24,6 @@ client,available,held,total,locked
 
 Client 1 deposited 100 and withdrew 30. Client 2 deposited 50 and then disputed that deposit, so the 50 is held until the dispute ends.
 
-## The main ideas
-
-- Each client has one account with available funds, held funds and a locked flag. Total is always available plus held.
-- A deposit adds to available. A withdrawal takes from available, and the engine rejects it if there isn't enough.
-- A client can dispute a deposit. The engine then moves the deposit's amount from available to held.
-- A dispute ends in one of two ways. A resolve returns the funds to available. A chargeback removes the funds from the account and locks it.
-- The engine reads records in file order and never sorts them.
-- A record that breaks a rule is rejected. The engine skips it, reports it on standard error and continues.
-
-## Where to find what
-
-Start with the rules. The other documents add detail.
-
-| Document | What you'll find |
-|---|---|
-| [rules.md](rules.md) | What the engine does with each record, and when it rejects one |
-| [input-output.md](input-output.md) | The CSV formats and what counts as a valid amount |
-| [invariants.md](invariants.md) | Properties that are always true, to use as a test checklist |
-| [decisions.md](decisions.md) | What we decided where the requirements were unclear, and why |
-| [CONTEXT.md](../CONTEXT.md) | The glossary of terms used here, such as record, transaction and dispute action |
-
 ## Scope
 
 The engine does these things:

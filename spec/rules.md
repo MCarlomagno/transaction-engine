@@ -1,6 +1,6 @@
 # Processing rules
 
-This document describes what the engine does with each record. The [glossary](../CONTEXT.md) defines the terms it uses, such as record, transaction and dispute action.
+This document describes what the engine does with each record. The [glossary](glossary.md) defines the terms it uses, such as record, transaction and dispute action.
 
 ## How the engine reads records
 
