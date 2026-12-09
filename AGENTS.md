@@ -1,0 +1,42 @@
+# AGENTS.md
+
+## The project
+
+A toy payments engine in Rust. It reads a CSV file of records, applies them to one account per client in a single pass, and prints the accounts as CSV.
+
+The command line is fixed: `cargo run -- path/to/input.csv > accounts.csv`. Rejection messages and errors go to standard error.
+
+## Check your work
+
+Run these three commands before you call a change done. All of them must pass.
+
+```bash
+cargo test
+```
+
+```bash
+cargo fmt --check
+```
+
+```bash
+cargo clippy --all-targets -- -D warnings
+```
+
+## Keep the spec in step with the code
+
+The spec describes the engine's behavior, and the code must match it. When a change alters behavior, update the spec in the same change.
+
+1. Before you change behavior, read the spec section that covers it.
+2. If the code and the spec disagree, or the change goes against a row in `spec/decisions.md`, stop and ask which one is right. Don't pick one quietly.
+3. Make the change, then update every document that the table below lists for it.
+4. In your summary, name the spec documents you changed, or say that none needed a change.
+
+## Rules the code must keep
+
+- **Amounts are exact.** Use `Amount` for every amount, never `f32` or `f64`. Add and subtract with `checked_add` and `checked_sub`, and reject the record if the result is out of range.
+- **No `unsafe` code.** Both crates forbid it.
+- **Input never causes a panic.** Outside tests, don't use `unwrap`, `expect` or indexing that input can make fail. The code has one `expect`, in `Account::total`, and the range checks keep it valid.
+- **A record is applied completely or not at all.** Check every rule and calculate the new balances before you change any state.
+- **A rejected record doesn't stop the run.** The engine skips it, writes one line to standard error and exits with code 0. Only input that can't be read is a fatal error, which exits non-zero with nothing on standard output.
+- **One pass, in input order.** Don't sort, buffer or retry records, and don't load the whole file into memory.
+- **Every rejection has a named reason.** A new reason is a new variant of `Rejection` or `Malformed`, with its message defined through `thiserror`.

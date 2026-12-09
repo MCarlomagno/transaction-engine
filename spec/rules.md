@@ -1,6 +1,10 @@
 # Processing rules
 
-This document describes what the engine does with each record. The [glossary](glossary.md) defines the terms it uses, such as record, transaction and dispute action.
+This document describes what the engine does with each record. It uses three terms throughout:
+
+- A **record** is one row of the input.
+- A **transaction** is a deposit or a withdrawal. It has its own transaction ID and amount.
+- A **dispute action** is a dispute, a resolve or a chargeback. It points to one deposit by transaction ID.
 
 ## How the engine reads records
 
