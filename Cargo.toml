@@ -1,0 +1,11 @@
+[package]
+name = "transactions-engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+csv = "1.4"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+proptest = "1.12.0"
