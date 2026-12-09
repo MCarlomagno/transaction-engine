@@ -1,0 +1,32 @@
+# Design
+
+This document describes how the code is built and tested. For what the engine does, see [rules.md](rules.md).
+
+## How it works
+
+The engine makes one pass over the file. For each row it parses a record, applies it or rejects it, and moves on. After the last row it prints the accounts.
+
+The engine keeps two maps in memory:
+
+- A `BTreeMap` of accounts by client ID, which gives the sorted output for free.
+- A `HashMap` of applied transactions by ID. A deposit entry keeps its client, amount and dispute state, so a later dispute can find it. A withdrawal entry only marks its ID as used.
+
+### Amounts
+
+An `Amount` is an `i64` that counts ten-thousandths, so `1.5` is stored as `15000`. The engine only adds and subtracts amounts, so integer arithmetic is exact and nothing is ever rounded. The engine uses no floating-point numbers.
+
+The parser accepts plain digits with up to four decimal places, such as `1`, `1.5` or `0.0001`. It rejects signs, exponents and anything longer, so an amount is never silently rounded.
+
+## Safety and error handling
+
+- The crate forbids `unsafe` code.
+- Every balance change uses checked arithmetic. If a record would push available, held or total out of range, the engine rejects it.
+- Input never causes a panic. The one `expect` in the code calculates an account's total, which the range checks above keep valid.
+- A record is applied completely or not at all. The engine checks every rule and calculates the new balances before it changes anything.
+- Errors are three enums, with messages defined through `thiserror`: `Malformed` for rows that can't be parsed, `Rejection` for rows that break a rule, and `FatalError` for input that can't be read.
+
+## Efficiency
+
+The engine streams the input: it holds one row at a time and reuses the same buffer for every row. The `csv` crate buffers reads, and the output goes through a `BufWriter`.
+
+Memory grows with the number of applied transactions, because a dispute can point to any earlier deposit. With a release build, a generated file of one million rows took under a second and about 110 MB of memory.
