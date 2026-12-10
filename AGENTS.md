@@ -35,7 +35,7 @@ When we agree to change behavior, update the code and spec together. Revise or r
 The spec describes the engine's behavior, and the code must match it. When a change alters behavior, update the spec in the same change.
 
 1. Before you change behavior, read the spec section that covers it.
-2. If the code and the spec disagree, or the change goes against a row in `spec/decisions.md`, stop and ask which one is right. Don't pick one quietly.
+2. If the code and the spec disagree, or the change conflicts with an assumption in `spec/assumptions.md`, stop and ask which one is right. Don't pick one quietly.
 3. Make the change, then update every document in `spec/` that it affects.
 4. In your summary, name the spec documents you changed, or say that none needed a change.
 
