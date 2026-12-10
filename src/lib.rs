@@ -24,6 +24,7 @@ use errors::FatalError;
 ///
 /// Reports each rejected record on `rejections` and keeps reading.
 /// Writes the accounts once the input has been read successfully.
+/// A write failure can leave a prefix of the account table in `output`.
 pub fn run(
     input: impl Read,
     output: impl Write,
@@ -88,7 +89,14 @@ mod tests {
 
     #[test]
     fn reports_rejected_records_and_continues() {
-        let input = "type,client,tx,amount\nwithdrawal,1,1,5\ntransfer,1,2,5\ndeposit,1,3,5\n";
+        let input = concat!(
+            "type,client,tx,amount\n",
+            "withdrawal,1,1,5\n",
+            "transfer,1,2,5\n",
+            "\"odd\nname\",1,2,5\n",
+            "deposit,1,2,\"bad\r\namount\"\n",
+            "deposit,1,3,5\n",
+        );
         let (result, output, rejections) = run_on(input.as_bytes());
         assert!(result.is_ok());
         assert_eq!(
@@ -100,6 +108,8 @@ mod tests {
             [
                 "rejected record near line 2: insufficient available funds",
                 "rejected record near line 3: unknown record type `transfer`",
+                "rejected record near line 4: unknown record type `odd\\nname`",
+                "rejected record near line 6: invalid amount `bad\\r\\namount`",
             ]
         );
     }
@@ -119,6 +129,21 @@ mod tests {
         assert!(matches!(result, Err(FatalError::Read(_))));
         assert!(output.is_empty());
         assert_eq!(rejections.len(), 1);
+    }
+
+    #[test]
+    fn write_errors_are_fatal() {
+        let input = "type,client,tx,amount\nwithdrawal,1,1,5\ndeposit,1,2,5\n";
+        let header = b"client,available,held,total,locked\n";
+        let mut partial = vec![0; header.len()];
+        let result = run(input.as_bytes(), partial.as_mut_slice(), io::sink());
+        assert!(matches!(result, Err(FatalError::Write(_))));
+        assert_eq!(partial, header);
+
+        let mut output = Vec::new();
+        let result = run(input.as_bytes(), &mut output, &mut [][..]);
+        assert!(matches!(result, Err(FatalError::Write(_))));
+        assert!(output.is_empty());
     }
 
     /// A record type, a small number, a decimal, or arbitrary text.

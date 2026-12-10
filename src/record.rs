@@ -30,17 +30,19 @@ pub enum Kind {
 }
 
 impl Record {
-    /// Reads a record from the first four fields of a row and ignores the rest.
+    /// Consumes the type, IDs and, for a deposit or withdrawal, the amount.
     ///
     /// The fields must already be trimmed.
-    pub fn from_fields<'a>(mut fields: impl Iterator<Item = &'a str>) -> Result<Self, Malformed> {
-        let mut next_field = || fields.next().unwrap_or("");
-        let record_type = next_field();
-        let client = Self::parse_id(next_field(), "client")?;
-        let tx = Self::parse_id(next_field(), "tx")?;
+    pub fn from_fields<'a>(
+        mut fields: impl Iterator<Item = Result<&'a str, Malformed>>,
+    ) -> Result<Self, Malformed> {
+        let mut next_field = || fields.next().unwrap_or(Ok(""));
+        let record_type = next_field()?;
+        let client = Self::parse_id(next_field()?, "client")?;
+        let tx = Self::parse_id(next_field()?, "tx")?;
         let kind = match record_type {
-            "deposit" => Kind::Deposit(Self::parse_amount(next_field())?),
-            "withdrawal" => Kind::Withdrawal(Self::parse_amount(next_field())?),
+            "deposit" => Kind::Deposit(Self::parse_amount(next_field()?)?),
+            "withdrawal" => Kind::Withdrawal(Self::parse_amount(next_field()?)?),
             "dispute" => Kind::Dispute,
             "resolve" => Kind::Resolve,
             "chargeback" => Kind::Chargeback,
@@ -78,7 +80,7 @@ mod tests {
     use super::*;
 
     fn parse(fields: &[&str]) -> Result<Record, Malformed> {
-        Record::from_fields(fields.iter().copied())
+        Record::from_fields(fields.iter().copied().map(Ok))
     }
 
     fn record(client: ClientId, tx: TxId, kind: Kind) -> Result<Record, Malformed> {

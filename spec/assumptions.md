@@ -55,7 +55,7 @@ On that build, `std::mem::size_of` reported 24 bytes for an `Account` and 24 byt
 | Open question | Assumption | Reason |
 |---|---|---|
 | What happens after a rejected record? | The engine reports the rejection on standard error, skips the record and continues. A completed run with rejections exits with status 0. | Other records can still be processed. |
-| What happens after a fatal error? | The run ends with a non-zero exit code and no account output on standard output. | Final balances are meaningful only after the entire input has been read. |
+| What happens after a fatal error? | The run exits non-zero. Argument, header and input I/O errors leave standard output empty. A failure writing the account table can leave partial output. | Output starts after the entire input has been read. Bytes already delivered to a reader cannot be recalled. |
 
 ## Input and output
 
@@ -63,7 +63,7 @@ On that build, `std::mem::size_of` reported 24 bytes for an `Account` and 24 byt
 |---|---|---|
 | Does the engine sort the input? | Records are processed in file order. | Row position gives the chronology. A transaction ID identifies a payment. |
 | What if the first nonblank row contains invalid UTF-8? | An unreadable first nonblank row is a fatal header error. | That row must supply the header, even if a valid header appears later. |
-| What about fields after the fourth? | The engine ignores extra fields in the header and data rows. | The CSV contract assigns meaning to the first four columns. |
+| Which fields must be valid UTF-8? | The whole header must be readable. On data rows only the fields used by the record require UTF-8. | An unreadable note or unused dispute amount has no bearing on the payment. |
 | How strict are type names and amount text? | Type names must match their lowercase spelling exactly. Amount text uses digits with an optional decimal fraction. | A single parsing rule makes the accepted input predictable. |
 | How are amounts written? | Output amounts always have four decimal places. | A fixed precision makes balances easy to compare. |
 | In what order are accounts written? | Accounts appear in ascending client ID order. | This gives the same output order on every run. |

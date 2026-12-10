@@ -1,7 +1,8 @@
 use std::io::{self, Read, Write};
 use std::iter;
+use std::str;
 
-use ::csv::{Reader, ReaderBuilder, StringRecord, Trim};
+use ::csv::{ByteRecord, Reader, ReaderBuilder, StringRecord};
 
 use crate::account::Account;
 use crate::errors::{FatalError, Malformed};
@@ -25,19 +26,18 @@ impl Csv {
             .has_headers(false)
             // A dispute action can have three fields, and any row can have extra fields.
             .flexible(true)
-            .trim(Trim::All)
             .from_reader(input);
-        let mut row = StringRecord::new();
-        Self::check_header(&mut reader, &mut row)?;
+        Self::check_header(&mut reader)?;
+        let mut row = ByteRecord::new();
 
         Ok(iter::from_fn(move || {
             loop {
                 // After blank lines or CRLF the CSV position can point before the row.
                 let line = reader.position().line();
-                let record = match reader.read_record(&mut row) {
+                let record = match reader.read_byte_record(&mut row) {
                     Ok(false) => return None,
                     Ok(true) if Self::is_blank(&row) => continue,
-                    Ok(true) => Record::from_fields(row.iter()),
+                    Ok(true) => Self::parse_record(&row),
                     Err(err) if err.is_io_error() => return Some(Err(FatalError::Read(err))),
                     Err(err) => Err(Malformed::UnreadableCsv(err.to_string())),
                 };
@@ -46,28 +46,41 @@ impl Csv {
         }))
     }
 
-    fn check_header(
-        reader: &mut Reader<impl Read>,
-        row: &mut StringRecord,
-    ) -> Result<(), FatalError> {
+    fn check_header(reader: &mut Reader<impl Read>) -> Result<(), FatalError> {
+        // Reading a StringRecord validates the entire header, including extra columns.
+        let mut row = StringRecord::new();
         loop {
-            if !reader.read_record(row).map_err(FatalError::Read)? {
+            if !reader.read_record(&mut row).map_err(FatalError::Read)? {
                 return Err(FatalError::MissingHeader);
             }
-            if !Self::is_blank(row) {
+            if !Self::is_blank(row.as_byte_record()) {
                 break;
             }
         }
-        if row.iter().take(Self::HEADER.len()).eq(Self::HEADER) {
+        if row
+            .iter()
+            .take(Self::HEADER.len())
+            .map(str::trim)
+            .eq(Self::HEADER)
+        {
             Ok(())
         } else {
             Err(FatalError::WrongHeader)
         }
     }
 
-    /// A whitespace-only line arrives as one trimmed, empty field.
-    fn is_blank(row: &StringRecord) -> bool {
-        row.len() == 1 && row.get(0) == Some("")
+    fn is_blank(row: &ByteRecord) -> bool {
+        row.len() == 1 && str::from_utf8(row.as_slice()).is_ok_and(|field| field.trim().is_empty())
+    }
+
+    fn parse_record(row: &ByteRecord) -> Result<Record, Malformed> {
+        // Decode fields as the record parser consumes them.
+        let fields = Self::HEADER.into_iter().zip(row).map(|(name, field)| {
+            str::from_utf8(field)
+                .map(str::trim)
+                .map_err(|err| Malformed::UnreadableCsv(format!("{name}: {err}")))
+        });
+        Record::from_fields(fields)
     }
 
     pub(crate) fn write_accounts<'a>(
@@ -94,11 +107,18 @@ mod tests {
     use crate::record::Kind;
 
     #[test]
-    fn accepts_whitespace_extra_fields_and_blank_lines() {
-        let input = "\n \t \ntype, client, tx, amount, note\n\n   \ndeposit , 1 , 1 , 1.5 , first\ndispute, 1, 1\n";
+    fn reads_quoted_fields_whitespace_and_extra_columns() {
+        let input = concat!(
+            "\n \t \n\"\"\n",
+            "type, client, tx, amount, note\n\n   \n\" \"\n",
+            "deposit , \u{2003}1\u{2003} , 1 ,\" 1.5 \", first\n",
+            "dispute, 1, 1\n",
+            "deposit,1,2, \"1.5\"\n",
+            "deposit,1,3,\"1.5",
+        );
         let records: Vec<_> = Csv::records(input.as_bytes())
             .unwrap()
-            .map(|row| row.unwrap().record.unwrap())
+            .map(|row| row.unwrap().record)
             .collect();
         let deposit = Record {
             client: 1,
@@ -109,23 +129,54 @@ mod tests {
             kind: Kind::Dispute,
             ..deposit
         };
-        assert_eq!(records, [deposit, dispute]);
+        let literal_quotes = Malformed::InvalidField {
+            field: "amount",
+            value: "\"1.5\"".to_owned(),
+        };
+        assert_eq!(
+            records,
+            [
+                Ok(deposit),
+                Ok(dispute),
+                Err(literal_quotes),
+                Ok(Record { tx: 3, ..deposit })
+            ]
+        );
     }
 
     #[test]
-    fn yields_an_unreadable_row_and_continues() {
-        let input = b"type,client,tx,amount\ndeposit,1,\xff,5\ndeposit,1,2,5\n";
+    fn validates_utf8_in_the_fields_each_record_uses() {
+        let input = b"type,client,tx,amount\n\
+            \xff,1,1,5\n\
+            deposit,\xff,1,5\n\
+            deposit,1,\xff,5\n\
+            deposit,1,1,\xff\n\
+            withdrawal,1,2,\xff\n\
+            deposit,1,1,5,\xff\n\
+            withdrawal,1,2,1,\xff\n\
+            dispute,1,1,\xff\n\
+            resolve,1,1,\xff\n\
+            chargeback,1,1,\xff\n";
         let mut rows = Csv::records(input.as_slice()).unwrap();
-        let malformed = rows.next().unwrap().unwrap();
-        assert_eq!(malformed.line, 2);
-        assert!(matches!(
-            malformed.record,
-            Err(Malformed::UnreadableCsv(reason)) if reason.contains("invalid utf-8")
-        ));
-        let valid = rows.next().unwrap().unwrap();
-        assert_eq!(valid.line, 3);
-        assert_eq!(valid.record.unwrap().tx, 2);
-        assert!(rows.next().is_none());
+        for line in 2..=6 {
+            let row = rows.next().unwrap().unwrap();
+            assert_eq!(row.line, line);
+            assert!(matches!(
+                row.record,
+                Err(Malformed::UnreadableCsv(reason)) if reason.contains("invalid utf-8")
+            ));
+        }
+        let kinds: Vec<_> = rows.map(|row| row.unwrap().record.unwrap().kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Deposit(Amount::parse("5").unwrap()),
+                Kind::Withdrawal(Amount::parse("1").unwrap()),
+                Kind::Dispute,
+                Kind::Resolve,
+                Kind::Chargeback,
+            ]
+        );
     }
 
     #[test]
@@ -151,6 +202,7 @@ mod tests {
             b"type,client,tx\n",
             b"deposit,1,1,1.0\n",
             b"type,client,tx,\xff\n",
+            b"type,client,tx,amount,\xff\n",
         ];
         for &header in headers {
             let input = header.chain("type,client,tx,amount\ndeposit,1,1,1.0\n".as_bytes());

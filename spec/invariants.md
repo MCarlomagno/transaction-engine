@@ -26,7 +26,7 @@ The dispute states named here (Undisputed, Disputed and Charged back) are descri
 
 11. No two applied transactions share an ID, whatever their type or client.
 12. A rejected record changes no balance, lock, stored deposit or used transaction ID. The only thing it can do is create an empty account.
-13. The engine applies a record completely or not at all.
+13. A record's changes to balances, the account lock and transaction history take effect together after validation.
 14. The same records in the same order always produce the same accounts.
 
 ## Amounts

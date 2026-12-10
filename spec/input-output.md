@@ -4,7 +4,7 @@ The engine reads one CSV file and writes one CSV table to standard output.
 
 ## Input
 
-The first nonblank row is the header. Each nonblank row after it is one record. The engine reads the first four fields of each row.
+The first nonblank row is the header. Each nonblank row after it is one record. Every record uses the type and both IDs. Deposits and withdrawals also use the amount.
 
 | Position | Column | Content |
 |---|---|---|
@@ -24,12 +24,13 @@ dispute, 1, 1,
 
 ### How the engine reads a row
 
-- The first four fields of the header must be `type`, `client`, `tx` and `amount`, in that order. A missing header, a wrong header or a header containing invalid UTF-8 is a [fatal error](rules.md#fatal-errors).
-- Whitespace around a field is ignored.
-- Fields after the fourth are ignored, in the header and in every row.
-- Blank lines are skipped. They aren't records, so the engine doesn't reject or report them.
+- The entire header must be valid UTF-8, including any extra columns. Its first four fields must be `type`, `client`, `tx` and `amount`, in that order. A missing, unreadable or wrong header is a [fatal error](rules.md#fatal-errors).
+- The CSV reader handles quoting before the engine trims surrounding whitespace. An opening quote must be the first byte of the field. For example, `,"1.5"` supplies a valid amount. In `, "1.5"` the quotes are literal and the amount is invalid.
+- Quoted fields can contain commas and line breaks. Within a quoted field, two consecutive quotes represent one literal quote. At end of file the reader finishes an open quoted field, so a final amount written as `"5` is accepted as `5`.
+- Empty lines and records consisting of one empty or whitespace-only field after trimming are skipped, including `""`. This applies before and after the header.
+- On data rows, only the fields used by the record must be valid UTF-8. Invalid bytes in a fifth or later column, or in the amount field of a dispute, resolve or chargeback, are ignored. CSV quoting still determines where fields and records end.
 - Type names are lowercase and must match exactly. `Deposit` and `DEPOSIT` are unknown types.
-- After the header, a row with fewer than three fields or one that can't be read as CSV fields is malformed.
+- After the header, a nonblank record with fewer than three fields or invalid UTF-8 in a required field is malformed.
 
 ### The amount field
 
@@ -76,12 +77,11 @@ After the engine has processed the whole input, it writes one CSV table to stand
 | `total` | Available plus held |
 | `locked` | `true` or `false` |
 
-Example:
+The input example above produces this output.
 
 ```csv
 client,available,held,total,locked
-1,1.5000,0.0000,1.5000,false
-2,-80.0000,0.0000,-80.0000,true
+1,-0.5000,1.0000,0.5000,false
 ```
 
 The output follows these rules:
@@ -92,4 +92,4 @@ The output follows these rules:
 - Every amount has exactly four decimal places, as in `1.5000`, `0.0000` and `-80.0000`.
 - Available and total can be negative. Held can't.
 - If there are no accounts, the output is only the header row.
-- On a fatal error, the engine writes nothing to standard output.
+- Argument, header and input I/O errors leave standard output empty. If writing or flushing the account table fails, the process exits non-zero and part of the table may already have reached standard output.

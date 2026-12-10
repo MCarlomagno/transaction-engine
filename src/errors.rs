@@ -22,11 +22,11 @@ pub enum FatalError {
 pub(crate) enum Malformed {
     #[error("{0}")]
     UnreadableCsv(String),
-    #[error("unknown record type `{0}`")]
+    #[error("unknown record type `{}`", .0.escape_debug())]
     UnknownType(String),
     #[error("missing {0}")]
     MissingField(&'static str),
-    #[error("invalid {field} `{value}`")]
+    #[error("invalid {field} `{}`", .value.escape_debug())]
     InvalidField { field: &'static str, value: String },
 }
 

@@ -23,7 +23,7 @@ The engine checks a record against the state at the moment the record arrives. A
 - Every applied deposit, by transaction ID, with its client, amount and dispute state.
 - The transaction ID of every applied withdrawal.
 
-A transaction ID counts as used once an applied deposit or withdrawal has it. A rejected transaction doesn't use its ID, so a later transaction can still take it.
+An applied deposit or withdrawal reserves its ID across all clients. A rejection leaves an unused ID available and preserves any transaction already stored under a used ID.
 
 A stored deposit is in one of three dispute states:
 
@@ -129,22 +129,19 @@ The engine rejects a record for one of three kinds of reason:
 | Business rule | Insufficient available funds, locked account, transaction ID already used |
 | Bad reference | A dispute action for a deposit that doesn't exist, belongs to another client or is in the wrong dispute state |
 
-A record is malformed when its type is unknown, its client ID or transaction ID can't be read, or it's a transaction with an invalid or missing amount.
+A record is malformed when a required field contains invalid UTF-8, its type is unknown, its client ID or transaction ID can't be read, or a deposit or withdrawal has an invalid or missing amount.
 
-The engine treats all three kinds the same way. It skips the record, writes one line with the reason to standard error and continues with the next record.
+The engine skips each rejected record and writes one diagnostic line to standard error. The message gives an approximate input line number and the reason. Embedded carriage returns and newlines in field values appear as `\r` and `\n`. Processing continues with the next record.
 
-A rejection never appears on standard output and doesn't change the exit code. A run with rejected records still exits with code 0.
+A completed run exits with code 0 even if it rejected records.
 
 ## Fatal errors
 
-A fatal error means the engine can't read the input at all:
+The CLI exits with a non-zero status on a fatal error and reports it on standard error when that stream is available.
 
-- The file argument is missing.
-- The file is missing or can't be read.
-- An I/O error happens while reading.
-- The header is missing, has the wrong fields or contains invalid UTF-8.
+The CLI requires exactly one input path. Missing or extra arguments, a file that cannot be opened, a read failure at any point, or a missing, wrong or unreadable header all stop the run before any accounts are written.
 
-On a fatal error, the engine stops, writes the error to standard error, writes nothing to standard output and exits with a non-zero code.
+A failure writing a rejection diagnostic or writing or flushing the account table is also fatal. If standard output fails partway through the table, the reader may already have received the header and some account data.
 
 ## Dispute actions that arrive at the wrong time
 
@@ -156,7 +153,8 @@ The engine never waits for a record that a dispute action depends on. It checks 
 | A resolve or chargeback arrives before the dispute | It's rejected. The later dispute opens normally and stays open. |
 | A second dispute arrives while the deposit is Disputed | It's rejected. The funds are held once. |
 | A dispute action names a client that doesn't own the deposit | It's rejected. |
-| A dispute action names a transaction that was rejected | It's rejected, because a rejected transaction isn't stored. |
+| A dispute action names an ID whose only transaction was rejected | The action is rejected because there is no stored deposit with that ID. |
+| A duplicate transaction was rejected after a deposit with the same ID was applied | The action still refers to the original deposit and follows its usual ownership and dispute-state rules. |
 
 ## Worked examples
 

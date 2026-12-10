@@ -4,14 +4,15 @@
 
 use std::env;
 use std::fs::File;
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let mut stderr = io::stderr().lock();
     let mut args = env::args_os().skip(1);
     let (Some(path), None) = (args.next(), args.next()) else {
-        eprintln!("usage: transactions-engine <transactions.csv>");
+        let _ = writeln!(stderr, "usage: transactions-engine <transactions.csv>");
         return ExitCode::FAILURE;
     };
     let path = PathBuf::from(path);
@@ -20,16 +21,16 @@ fn main() -> ExitCode {
     let input = match File::open(&path) {
         Ok(file) => file,
         Err(err) => {
-            eprintln!("error: cannot open {}: {err}", path.display());
+            let _ = writeln!(stderr, "error: cannot open {}: {err}", path.display());
             return ExitCode::FAILURE;
         }
     };
     let output = BufWriter::new(io::stdout().lock());
 
-    match transactions_engine::run(input, output, io::stderr().lock()) {
+    match transactions_engine::run(input, output, &mut stderr) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err}");
+            let _ = writeln!(stderr, "error: {err}");
             ExitCode::FAILURE
         }
     }

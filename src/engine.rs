@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn dispute_on_a_rejected_transaction() {
+    fn disputes_look_up_the_applied_deposit() {
         check_steps(&[
             (
                 withdrawal(1, 1, "10"),
@@ -426,6 +426,13 @@ mod tests {
                 Err(UnknownDeposit),
                 "0.0000 0.0000 0.0000 false",
             ),
+            (deposit(1, 1, "5"), OK, "5.0000 0.0000 5.0000 false"),
+            (
+                deposit(1, 1, "9"),
+                Err(TxIdUsed),
+                "5.0000 0.0000 5.0000 false",
+            ),
+            (dispute(1, 1), OK, "0.0000 5.0000 5.0000 false"),
         ]);
     }
 
