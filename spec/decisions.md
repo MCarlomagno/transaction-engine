@@ -39,6 +39,17 @@ The other documents in this folder describe the resulting rules in full.
 |---|---|---|
 | When is an account created? | When the first record that isn't malformed names the client, even if the engine then rejects that record. | The requirements say "if a client does not exist, create a new record". We follow that literally. |
 
+## State storage
+
+| Question | Decision | Reason |
+|---|---|---|
+| How do we store accounts? | Keep a `BTreeMap<ClientId, Account>` in memory. | The `u16` client ID limits the tree to 65,536 accounts. Iterating it produces the final CSV in client ID order. |
+| How do we store applied transactions? | Keep one `HashMap<TxId, StoredTransaction>` entry per applied deposit or withdrawal for the full run. | Lookup takes expected constant time even for sparse IDs. A later row can dispute an old deposit or reuse an ID. |
+
+On Rust 1.95.0 for `aarch64-apple-darwin`, a release run processed one million distinct deposits across all 65,536 clients in 0.69 seconds with 106 MiB of peak resident memory. The input included transaction IDs `0` and `u32::MAX`. We verified every final balance.
+
+On that build, `std::mem::size_of` reported 24 bytes for an `Account` and 24 bytes for a `(TxId, StoredTransaction)` pair. All possible account values together take 1.5 MiB before keys and tree overhead. Using all 4,294,967,296 transaction IDs would require 96 GiB for occupied entries alone, with additional memory for spare buckets, metadata and resizing. Revisit transaction storage if the history a run must retain exceeds its memory budget.
+
 ## Errors
 
 | Question | Decision | Reason |
