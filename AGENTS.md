@@ -22,6 +22,14 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
+## Tests and backward compatibility
+
+This project is in development. Build for the current spec and skip backward-compatibility code.
+
+Keep tests focused on payment rules, balance invariants, and the CSV and CLI contracts. Skip standalone regression tests for individual bug fixes. If a fix affects a rule that already has a test, update that test.
+
+When we agree to change behavior, update the code and spec together. Revise or remove tests that assert the old behavior.
+
 ## Keep the spec in step with the code
 
 The spec describes the engine's behavior, and the code must match it. When a change alters behavior, update the spec in the same change.

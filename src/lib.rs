@@ -5,136 +5,51 @@
 
 #![forbid(unsafe_code)]
 
+mod account;
 mod amount;
+mod csv;
 mod engine;
+pub mod errors;
 mod record;
 
-use std::fmt;
-use std::io::{self, Read, Write};
-
-use csv::{ReaderBuilder, StringRecord, Trim};
-use thiserror::Error;
+use std::io::{Read, Write};
 
 use engine::Engine;
-use record::Record;
-
-/// The fields the header row must start with.
-const HEADER: [&str; 4] = ["type", "client", "tx", "amount"];
-
-/// An error that stops the run before any account is reported.
-#[derive(Debug, Error)]
-pub enum FatalError {
-    #[error("failed to read the input: {0}")]
-    Read(#[source] csv::Error),
-    #[error("the input has no header row")]
-    MissingHeader,
-    #[error("the header row must start with {}", HEADER.join(","))]
-    WrongHeader,
-    #[error("failed to write the output: {0}")]
-    Write(#[source] io::Error),
-}
+use errors::FatalError;
 
 /// Reads every record from `input`, applies it, and writes the final accounts
 /// to `output`.
 ///
-/// Each rejected record is reported as one line on `rejections`, and
-/// processing continues. On a [`FatalError`], nothing is written to `output`.
+/// Reports each rejected record on `rejections` and keeps reading.
+/// Writes the accounts once the input has been read successfully.
 pub fn run(
     input: impl Read,
-    mut output: impl Write,
+    output: impl Write,
     mut rejections: impl Write,
 ) -> Result<(), FatalError> {
-    let mut reader = ReaderBuilder::new()
-        // The header is checked below: only its first four fields matter.
-        .has_headers(false)
-        // A dispute action can have three fields, and any row can have more than four.
-        .flexible(true)
-        .trim(Trim::All)
-        .from_reader(input);
-
     let mut engine = Engine::default();
-    let mut header_checked = false;
-    let mut row = StringRecord::new();
-
-    loop {
-        // The csv crate can report a line too early after a blank line or a
-        // Windows line ending, so messages say "near line".
-        let line = reader.position().line();
-        match reader.read_record(&mut row) {
-            Ok(true) => {}
-            Ok(false) => break,
-            Err(err) if err.is_io_error() => return Err(FatalError::Read(err)),
-            Err(err) => {
-                report(&mut rejections, line, err)?;
-                continue;
-            }
-        }
-
-        if is_blank(&row) {
-            continue;
-        }
-        if !header_checked {
-            check_header(&row)?;
-            header_checked = true;
-            continue;
-        }
-
-        match Record::from_row(&row) {
+    for row in csv::records(input)? {
+        let row = row?;
+        match row.record {
             Ok(record) => {
                 if let Err(rejection) = engine.apply(record) {
-                    report(&mut rejections, line, rejection)?;
+                    csv::report_rejection(&mut rejections, row.line, rejection)?;
                 }
             }
-            Err(malformed) => report(&mut rejections, line, malformed)?,
+            Err(malformed) => csv::report_rejection(&mut rejections, row.line, malformed)?,
         }
     }
-
-    if !header_checked {
-        return Err(FatalError::MissingHeader);
-    }
-    write_accounts(&engine, &mut output).map_err(FatalError::Write)
-}
-
-/// A line with only whitespace arrives as one empty field. The csv crate skips
-/// lines that are completely empty.
-fn is_blank(row: &StringRecord) -> bool {
-    row.len() == 1 && row[0].is_empty()
-}
-
-fn check_header(row: &StringRecord) -> Result<(), FatalError> {
-    if row.iter().take(HEADER.len()).eq(HEADER) {
-        Ok(())
-    } else {
-        Err(FatalError::WrongHeader)
-    }
-}
-
-fn report(
-    rejections: &mut impl Write,
-    line: u64,
-    reason: impl fmt::Display,
-) -> Result<(), FatalError> {
-    writeln!(rejections, "rejected record near line {line}: {reason}").map_err(FatalError::Write)
-}
-
-fn write_accounts(engine: &Engine, output: &mut impl Write) -> io::Result<()> {
-    writeln!(output, "client,available,held,total,locked")?;
-    for (client, account) in engine.accounts() {
-        let (available, held, total) = (account.available(), account.held(), account.total());
-        writeln!(
-            output,
-            "{client},{available},{held},{total},{}",
-            account.locked()
-        )?;
-    }
-    output.flush()
+    csv::write_accounts(engine.accounts(), output).map_err(FatalError::Write)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::{self, Read};
+
     use proptest::prelude::*;
 
-    use super::*;
+    use super::run;
+    use crate::errors::FatalError;
 
     /// Runs the engine on `input` and returns the result, standard output and
     /// the rejection lines.
@@ -163,8 +78,7 @@ mod tests {
 
     #[test]
     fn accepts_whitespace_extra_fields_and_blank_lines() {
-        let input =
-            "type, client, tx, amount, note\n\n   \ndeposit , 1 , 1 , 1.5 , first\ndispute, 1, 1\n";
+        let input = "\n \t \ntype, client, tx, amount, note\n\n   \ndeposit , 1 , 1 , 1.5 , first\ndispute, 1, 1\n";
         let (result, output, rejections) = run_on(input.as_bytes());
         assert!(result.is_ok());
         assert_eq!(
@@ -213,19 +127,28 @@ mod tests {
     }
 
     #[test]
-    fn empty_input_is_fatal() {
-        let (result, output, _) = run_on("".as_bytes());
-        assert!(matches!(result, Err(FatalError::MissingHeader)));
-        assert!(output.is_empty());
+    fn missing_header_is_fatal() {
+        for input in ["", "\n \t \n"] {
+            let (result, output, _) = run_on(input.as_bytes());
+            assert!(matches!(result, Err(FatalError::MissingHeader)));
+            assert!(output.is_empty());
+        }
     }
 
     #[test]
-    fn wrong_header_is_fatal() {
-        for header in ["kind,client,tx,amount", "type,client,tx", "deposit,1,1,1.0"] {
-            let input = format!("{header}\ndeposit,1,1,1.0\n");
-            let (result, output, _) = run_on(input.as_bytes());
-            assert!(matches!(result, Err(FatalError::WrongHeader)), "{header}");
+    fn invalid_header_is_fatal() {
+        let headers: &[&[u8]] = &[
+            b"kind,client,tx,amount\n",
+            b"type,client,tx\n",
+            b"deposit,1,1,1.0\n",
+            b"type,client,tx,\xff\n",
+        ];
+        for &header in headers {
+            let input = header.chain("type,client,tx,amount\ndeposit,1,1,1.0\n".as_bytes());
+            let (result, output, rejections) = run_on(input);
+            assert!(result.is_err(), "accepted {header:?}");
             assert!(output.is_empty());
+            assert!(rejections.is_empty());
         }
     }
 
@@ -237,12 +160,13 @@ mod tests {
                 Err(io::Error::other("disk failure"))
             }
         }
-        let input = "type,client,tx,amount\ndeposit,1,1,1.0\n"
+        let input = "type,client,tx,amount\ndeposit,1,1,1.0\nwithdrawal,1,2,5\n"
             .as_bytes()
             .chain(FailingReader);
-        let (result, output, _) = run_on(input);
+        let (result, output, rejections) = run_on(input);
         assert!(matches!(result, Err(FatalError::Read(_))));
         assert!(output.is_empty());
+        assert_eq!(rejections.len(), 1);
     }
 
     /// A record type, a small number, a decimal, or arbitrary text.

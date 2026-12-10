@@ -4,12 +4,14 @@ This document describes how the code is built and tested. For what the engine do
 
 ## How it works
 
-The engine makes one pass over the file. For each row it parses a record, applies it or rejects it, and moves on. After the last row it prints the accounts.
+The engine makes one pass over the file. The CSV reader in `src/csv.rs` checks the header, then yields each parsed record or malformed row with its line number. `run` applies each record as it arrives and reports rejections. After the reader reaches the end of the file, the CSV writer prints the accounts.
 
 The engine keeps two maps in memory:
 
 - A `BTreeMap` of accounts by client ID, which gives the sorted output for free.
 - A `HashMap` of applied transactions by ID. A deposit entry keeps its client, amount and dispute state, so a later dispute can find it. A withdrawal entry only marks its ID as used.
+
+`Engine` checks transaction IDs and dispute states. `Account` calculates each new balance in `account.rs`. The engine applies the new account and transaction state once all checks pass.
 
 ### Amounts
 
@@ -23,7 +25,7 @@ The parser accepts plain digits with up to four decimal places, such as `1`, `1.
 - Every balance change uses checked arithmetic. If a record would push available, held or total out of range, the engine rejects it.
 - Input never causes a panic. The one `expect` in the code calculates an account's total, which the range checks above keep valid.
 - A record is applied completely or not at all. The engine checks every rule and calculates the new balances before it changes anything.
-- Errors are three enums, with messages defined through `thiserror`: `Malformed` for rows that can't be parsed, `Rejection` for rows that break a rule, and `FatalError` for input that can't be read.
+- `errors.rs` defines three enums and their messages through `thiserror`. `Malformed` describes a row that cannot be parsed. `Rejection` describes a parsed record that breaks an engine rule. `FatalError` stops the run.
 
 ## Efficiency
 

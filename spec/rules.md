@@ -142,7 +142,7 @@ A fatal error means the engine can't read the input at all:
 - The file argument is missing.
 - The file is missing or can't be read.
 - An I/O error happens while reading.
-- The header row is missing or wrong.
+- The header is missing, has the wrong fields or contains invalid UTF-8.
 
 On a fatal error, the engine stops, writes the error to standard error, writes nothing to standard output and exits with a non-zero code.
 

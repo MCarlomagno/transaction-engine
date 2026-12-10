@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use thiserror::Error;
-
+use crate::account::Account;
 use crate::amount::Amount;
+use crate::errors::Rejection;
 use crate::record::{ClientId, Kind, Record, TxId};
 
 /// The state of every account and every applied transaction.
@@ -12,20 +12,12 @@ use crate::record::{ClientId, Kind, Record, TxId};
 pub struct Engine {
     /// Sorted by client ID, so the accounts are reported in that order.
     accounts: BTreeMap<ClientId, Account>,
-    transactions: HashMap<TxId, StoredTx>,
-}
-
-/// A client's balances. Total isn't stored: [`Account::total`] calculates it.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Account {
-    available: Amount,
-    held: Amount,
-    locked: bool,
+    transactions: HashMap<TxId, StoredTransaction>,
 }
 
 /// What the engine remembers about an applied transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum StoredTx {
+enum StoredTransaction {
     /// Kept so that a later dispute action can find the deposit's client and amount.
     Deposit {
         client: ClientId,
@@ -44,29 +36,6 @@ enum DisputeState {
     ChargedBack,
 }
 
-/// Why the engine rejected a well-formed record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum Rejection {
-    #[error("transaction ID already used")]
-    TxIdUsed,
-    #[error("account is locked")]
-    AccountLocked,
-    #[error("insufficient available funds")]
-    InsufficientFunds,
-    #[error("a balance would go out of range")]
-    OutOfRange,
-    #[error("no deposit with this transaction ID")]
-    UnknownDeposit,
-    #[error("the deposit belongs to another client")]
-    WrongClient,
-    #[error("the deposit isn't under dispute")]
-    NotDisputed,
-    #[error("the deposit is already under dispute")]
-    AlreadyDisputed,
-    #[error("the deposit was charged back")]
-    AlreadyChargedBack,
-}
-
 impl Engine {
     /// Applies a record, or rejects it and leaves every balance, lock and
     /// stored transaction unchanged.
@@ -82,7 +51,7 @@ impl Engine {
             if self.transactions.contains_key(&tx) {
                 return Err(Rejection::TxIdUsed);
             }
-            if account.locked {
+            if account.locked() {
                 return Err(Rejection::AccountLocked);
             }
         }
@@ -91,7 +60,7 @@ impl Engine {
             Kind::Deposit(amount) => {
                 *account = account.deposit(amount).ok_or(Rejection::OutOfRange)?;
                 let state = DisputeState::Undisputed;
-                let stored = StoredTx::Deposit {
+                let stored = StoredTransaction::Deposit {
                     client,
                     amount,
                     state,
@@ -99,14 +68,14 @@ impl Engine {
                 self.transactions.insert(tx, stored);
             }
             Kind::Withdrawal(amount) => {
-                if account.available < amount {
+                if account.available() < amount {
                     return Err(Rejection::InsufficientFunds);
                 }
                 *account = account.withdraw(amount).ok_or(Rejection::OutOfRange)?;
-                self.transactions.insert(tx, StoredTx::Withdrawal);
+                self.transactions.insert(tx, StoredTransaction::Withdrawal);
             }
             Kind::Dispute | Kind::Resolve | Kind::Chargeback => {
-                let Some(StoredTx::Deposit {
+                let Some(StoredTransaction::Deposit {
                     client: owner,
                     amount,
                     state,
@@ -143,69 +112,6 @@ impl Engine {
         self.accounts
             .iter()
             .map(|(client, account)| (*client, account))
-    }
-}
-
-impl Account {
-    pub fn available(&self) -> Amount {
-        self.available
-    }
-
-    pub fn held(&self) -> Amount {
-        self.held
-    }
-
-    pub fn total(&self) -> Amount {
-        // Only the engine creates accounts, and it rejects any record that
-        // would put the total out of range.
-        self.available
-            .checked_add(self.held)
-            .expect("total is always in range")
-    }
-
-    pub fn locked(&self) -> bool {
-        self.locked
-    }
-
-    // Each balance change below returns `None` if available, held or total
-    // would go out of range.
-
-    fn deposit(self, amount: Amount) -> Option<Account> {
-        self.with_balances(self.available.checked_add(amount)?, self.held)
-    }
-
-    fn withdraw(self, amount: Amount) -> Option<Account> {
-        self.with_balances(self.available.checked_sub(amount)?, self.held)
-    }
-
-    /// Moves `amount` from available to held.
-    fn hold(self, amount: Amount) -> Option<Account> {
-        let available = self.available.checked_sub(amount)?;
-        self.with_balances(available, self.held.checked_add(amount)?)
-    }
-
-    /// Moves `amount` from held back to available.
-    fn release(self, amount: Amount) -> Option<Account> {
-        let available = self.available.checked_add(amount)?;
-        self.with_balances(available, self.held.checked_sub(amount)?)
-    }
-
-    /// Removes `amount` from held and locks the account.
-    fn charge_back(self, amount: Amount) -> Option<Account> {
-        let account = self.with_balances(self.available, self.held.checked_sub(amount)?)?;
-        Some(Account {
-            locked: true,
-            ..account
-        })
-    }
-
-    fn with_balances(self, available: Amount, held: Amount) -> Option<Account> {
-        available.checked_add(held)?; // The total must stay in range too.
-        Some(Account {
-            available,
-            held,
-            ..self
-        })
     }
 }
 
@@ -251,8 +157,8 @@ mod tests {
     /// Returns "available held total locked" for one account.
     fn balances(engine: &Engine, client: ClientId) -> String {
         let account = engine.accounts[&client];
-        let (available, held, total) = (account.available, account.held, account.total());
-        format!("{available} {held} {total} {}", account.locked)
+        let (available, held, total) = (account.available(), account.held(), account.total());
+        format!("{available} {held} {total} {}", account.locked())
     }
 
     /// Checks the invariants in `spec/invariants.md` that depend on stored deposits.
@@ -261,7 +167,7 @@ mod tests {
             let mut disputed = Amount::ZERO;
             let mut charged_back = false;
             for stored in engine.transactions.values() {
-                if let StoredTx::Deposit {
+                if let StoredTransaction::Deposit {
                     client: owner,
                     amount,
                     state,
@@ -277,9 +183,9 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(account.held, disputed, "held of client {client}");
-            assert_eq!(account.locked, charged_back, "locked of client {client}");
-            assert!(account.available.checked_add(account.held).is_some());
+            assert_eq!(account.held(), disputed, "held of client {client}");
+            assert_eq!(account.locked(), charged_back, "locked of client {client}");
+            assert!(account.available().checked_add(account.held()).is_some());
         }
     }
 
@@ -626,7 +532,10 @@ mod tests {
         for (client, new) in &after.accounts {
             match before.accounts.get(client) {
                 Some(old) => {
-                    assert!(new.locked || !old.locked, "client {client} was unlocked");
+                    assert!(
+                        new.locked() || !old.locked(),
+                        "client {client} was unlocked"
+                    );
                     if outcome.is_err() {
                         assert_eq!(old, new, "a rejected record changed client {client}");
                     }
@@ -657,12 +566,12 @@ mod tests {
             assert_eq!(after.transactions.len(), before.transactions.len());
         }
         if let (Ok(()), Kind::Withdrawal(_)) = (outcome, record.kind) {
-            assert!(after.accounts[&record.client].available >= Amount::ZERO);
+            assert!(after.accounts[&record.client].available() >= Amount::ZERO);
         }
         let was_locked = before
             .accounts
             .get(&record.client)
-            .is_some_and(|account| account.locked);
+            .is_some_and(Account::locked);
         if was_locked && matches!(record.kind, Kind::Deposit(_) | Kind::Withdrawal(_)) {
             assert!(outcome.is_err(), "a locked account accepted a transaction");
         }
@@ -672,12 +581,12 @@ mod tests {
         for (tx, old) in &before.transactions {
             let new = &after.transactions[tx];
             if let (
-                StoredTx::Deposit {
+                StoredTransaction::Deposit {
                     client: old_client,
                     amount: old_amount,
                     state: old_state,
                 },
-                StoredTx::Deposit {
+                StoredTransaction::Deposit {
                     client: new_client,
                     amount: new_amount,
                     state: new_state,
@@ -721,7 +630,7 @@ mod tests {
                     (Ok(()), Kind::Deposit(amount)) => total.checked_add(amount).unwrap(),
                     (Ok(()), Kind::Withdrawal(amount)) => total.checked_sub(amount).unwrap(),
                     (Ok(()), Kind::Chargeback) => {
-                        let Some(StoredTx::Deposit { amount, .. }) = before.transactions.get(&record.tx)
+                        let Some(StoredTransaction::Deposit { amount, .. }) = before.transactions.get(&record.tx)
                         else {
                             panic!("a chargeback was applied to something other than a deposit");
                         };

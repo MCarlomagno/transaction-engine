@@ -4,7 +4,7 @@ The engine reads one CSV file and writes one CSV table to standard output.
 
 ## Input
 
-The first row is a header. Every other row is one record. The engine reads the first four fields of each row:
+The first nonblank row is the header. Each nonblank row after it is one record. The engine reads the first four fields of each row.
 
 | Position | Column | Content |
 |---|---|---|
@@ -24,12 +24,12 @@ dispute, 1, 1,
 
 ### How the engine reads a row
 
-- The first four fields of the header must be `type`, `client`, `tx` and `amount`, in that order. A missing or different header is a [fatal error](rules.md#fatal-errors).
+- The first four fields of the header must be `type`, `client`, `tx` and `amount`, in that order. A missing header, a wrong header or a header containing invalid UTF-8 is a [fatal error](rules.md#fatal-errors).
 - Whitespace around a field is ignored.
 - Fields after the fourth are ignored, in the header and in every row.
 - Blank lines are skipped. They aren't records, so the engine doesn't reject or report them.
 - Type names are lowercase and must match exactly. `Deposit` and `DEPOSIT` are unknown types.
-- A row with fewer than three fields is malformed. So is a row that can't be read as CSV fields.
+- After the header, a row with fewer than three fields or one that can't be read as CSV fields is malformed.
 
 ### The amount field
 

@@ -2,10 +2,8 @@
 
 use std::str::FromStr;
 
-use csv::StringRecord;
-use thiserror::Error;
-
 use crate::amount::Amount;
+use crate::errors::Malformed;
 
 pub type ClientId = u16;
 pub type TxId = u32;
@@ -31,58 +29,48 @@ pub enum Kind {
     Chargeback,
 }
 
-/// Why a row can't be read as a record.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum Malformed {
-    #[error("unknown record type `{0}`")]
-    UnknownType(String),
-    #[error("missing {0}")]
-    MissingField(&'static str),
-    #[error("invalid {field} `{value}`")]
-    InvalidField { field: &'static str, value: String },
-}
-
 impl Record {
     /// Reads a record from the first four fields of a row and ignores the rest.
     ///
     /// The fields must already be trimmed.
-    pub fn from_row(row: &StringRecord) -> Result<Record, Malformed> {
-        let field = |index| row.get(index).unwrap_or("");
-        let client = parse_id(field(1), "client")?;
-        let tx = parse_id(field(2), "tx")?;
-        let kind = match field(0) {
-            "deposit" => Kind::Deposit(parse_amount(field(3))?),
-            "withdrawal" => Kind::Withdrawal(parse_amount(field(3))?),
+    pub fn from_fields<'a>(mut fields: impl Iterator<Item = &'a str>) -> Result<Self, Malformed> {
+        let mut next_field = || fields.next().unwrap_or("");
+        let record_type = next_field();
+        let client = Self::parse_id(next_field(), "client")?;
+        let tx = Self::parse_id(next_field(), "tx")?;
+        let kind = match record_type {
+            "deposit" => Kind::Deposit(Self::parse_amount(next_field())?),
+            "withdrawal" => Kind::Withdrawal(Self::parse_amount(next_field())?),
             "dispute" => Kind::Dispute,
             "resolve" => Kind::Resolve,
             "chargeback" => Kind::Chargeback,
             other => return Err(Malformed::UnknownType(other.to_owned())),
         };
-        Ok(Record { client, tx, kind })
+        Ok(Self { client, tx, kind })
     }
-}
 
-fn parse_id<T: FromStr>(value: &str, field: &'static str) -> Result<T, Malformed> {
-    if value.is_empty() {
-        return Err(Malformed::MissingField(field));
-    }
-    value.parse().map_err(|_| Malformed::InvalidField {
-        field,
-        value: value.to_owned(),
-    })
-}
-
-/// Parses the amount of a deposit or a withdrawal, which must be greater than zero.
-fn parse_amount(value: &str) -> Result<Amount, Malformed> {
-    if value.is_empty() {
-        return Err(Malformed::MissingField("amount"));
-    }
-    Amount::parse(value)
-        .filter(|amount| *amount > Amount::ZERO)
-        .ok_or_else(|| Malformed::InvalidField {
-            field: "amount",
+    fn parse_id<T: FromStr>(value: &str, field: &'static str) -> Result<T, Malformed> {
+        if value.is_empty() {
+            return Err(Malformed::MissingField(field));
+        }
+        value.parse().map_err(|_| Malformed::InvalidField {
+            field,
             value: value.to_owned(),
         })
+    }
+
+    /// Parses the amount of a deposit or a withdrawal, which must be greater than zero.
+    fn parse_amount(value: &str) -> Result<Amount, Malformed> {
+        if value.is_empty() {
+            return Err(Malformed::MissingField("amount"));
+        }
+        Amount::parse(value)
+            .filter(|amount| *amount > Amount::ZERO)
+            .ok_or_else(|| Malformed::InvalidField {
+                field: "amount",
+                value: value.to_owned(),
+            })
+    }
 }
 
 #[cfg(test)]
@@ -90,7 +78,7 @@ mod tests {
     use super::*;
 
     fn parse(fields: &[&str]) -> Result<Record, Malformed> {
-        Record::from_row(&StringRecord::from(fields.to_vec()))
+        Record::from_fields(fields.iter().copied())
     }
 
     fn record(client: ClientId, tx: TxId, kind: Kind) -> Result<Record, Malformed> {

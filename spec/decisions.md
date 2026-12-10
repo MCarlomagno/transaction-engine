@@ -51,6 +51,7 @@ The other documents in this folder describe the resulting rules in full.
 | Question | Decision | Reason |
 |---|---|---|
 | Does the engine sort the input? | No. | Input order is the only order. Transaction IDs don't carry one. |
+| What if the first nonblank row contains invalid UTF-8? | The engine stops with a fatal error. | That row must supply the header, even if a valid header appears later. |
 | What about fields after the fourth? | The engine ignores them. | Only the four expected columns matter. |
 | How strict are type names and amount text? | Type names are lowercase and exact. Amount text is plain decimal digits. | A strict format is predictable and simple to test. |
 | How are amounts written? | With exactly four decimal places. | One fixed format is simple to compare. |
