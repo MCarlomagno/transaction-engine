@@ -2,7 +2,7 @@ use std::io;
 
 use thiserror::Error;
 
-use crate::csv::HEADER;
+use crate::csv::Csv;
 
 /// An error that stops the run.
 #[derive(Debug, Error)]
@@ -11,7 +11,7 @@ pub enum FatalError {
     Read(#[source] ::csv::Error),
     #[error("the input has no header row")]
     MissingHeader,
-    #[error("the header row must start with {}", HEADER.join(","))]
+    #[error("the header row must start with {}", Csv::HEADER.join(","))]
     WrongHeader,
     #[error("failed to write the output: {0}")]
     Write(#[source] io::Error),

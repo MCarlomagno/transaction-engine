@@ -4,7 +4,7 @@ This document describes how the code is built and tested. For what the engine do
 
 ## How it works
 
-The engine makes one pass over the file. The CSV reader in `src/csv.rs` checks the header, then yields each parsed record or malformed row with its line number. `run` applies each record as it arrives and reports rejections. After the reader reaches the end of the file, the CSV writer prints the accounts.
+The engine makes one pass over the file. `Csv::records` checks the header, then yields each parsed record or malformed row with its line number. `run` applies each record as it arrives and reports rejections. After the reader reaches the end of the file, `Csv::write_accounts` prints the accounts.
 
 The engine keeps two maps in memory:
 
@@ -32,3 +32,7 @@ The parser accepts plain digits with up to four decimal places, such as `1`, `1.
 The engine streams the input: it holds one row at a time and reuses the same buffer for every row. The `csv` crate buffers reads, and the output goes through a `BufWriter`.
 
 Memory grows with the number of applied transactions, because a dispute can point to any earlier deposit. With a release build, a generated file of one million rows took under a second and about 110 MB of memory.
+
+## Tests
+
+Unit tests live in the module that owns the behavior, including the tests for `run` in `src/lib.rs`. `tests/cli.rs` runs the binary against CSV fixtures.
