@@ -2,7 +2,7 @@
 
 A toy payments engine. It reads a CSV file of deposits, withdrawals and disputes, applies them to one account per client, and prints the final state of every account as CSV.
 
-The [spec/](spec/README.md) folder describes how the engine behaves, and [spec/design.md](spec/design.md) explains how the code is built, kept safe and tested.
+The [spec/](spec/README.md) folder describes how the engine behaves, its assumptions, invariants, etc.
 
 ## Run this project
 

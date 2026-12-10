@@ -67,3 +67,17 @@ On that build, `std::mem::size_of` reported 24 bytes for an `Account` and 24 byt
 | How strict are type names and amount text? | Type names are lowercase and exact. Amount text is plain decimal digits. | A strict format is predictable and simple to test. |
 | How are amounts written? | With exactly four decimal places. | One fixed format is simple to compare. |
 | In what order are accounts written? | By client ID, from lowest to highest. | The output is the same on every run. |
+
+## If concurrent CSV streams share one ledger
+
+The CLI processes one file per run. If a server received CSVs over thousands of concurrent TCP connections, we would preserve row order within each upload and use ledger acceptance order across uploads. The server would record `received_at` for auditing. Receipt timestamps can tie, and an event created earlier can arrive later on another connection.
+
+| Question | Decision | Reason |
+|---|---|---|
+| How would we read the streams? | Use Tokio to read uploads concurrently and send complete records to a bounded queue in each upload's row order. Limit record size and pause reads when the queue fills. | Slow ledger writes should slow down readers before queued records exhaust memory. |
+| How would we update the ledger? | One active writer assigns each new record an increasing `ledger_seq` and applies the payment rules in that order. It commits the journal records, row identities, outcomes, and account and transaction changes in one database transaction per batch. | Each record sees earlier changes in the same batch. After a restart, the stored outcomes agree with the balances. |
+| How would we handle a reconnect? | Use `(upload_id, row_number)` as the unique row identity for an immutable upload. Acknowledge after commit. If the sender retries a row, return its stored outcome. | A lost acknowledgement can trigger a resend. The CSV `tx` identifies a payment and can also appear on its dispute, resolve, and chargeback rows. |
+
+For example, if a dispute from stream B gets a ledger position before the deposit it references from stream A, the ledger rejects the dispute and then applies the valid deposit. If the ledger must follow the order events occurred at their sources, the producers must supply a shared sequence. [Dispute ordering rules](rules.md#dispute-actions-that-arrive-at-the-wrong-time)
+
+Replaying the journal in `ledger_seq` order through the sequential engine should reproduce the same balances, locks, dispute states, and outcome for each row. Committed rows per second and queue wait time under peak load would show whether one batched writer is sufficient.

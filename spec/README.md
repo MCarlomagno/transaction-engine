@@ -23,24 +23,3 @@ client,available,held,total,locked
 ```
 
 Client 1 deposited 100 and withdrew 30. Client 2 deposited 50 and then disputed that deposit, so the 50 is held until the dispute ends.
-
-## Scope
-
-The engine does these things:
-
-- Reads one input file and processes its records in a single pass.
-- Keeps one account per client.
-- Applies deposits and withdrawals.
-- Applies disputes, resolves and chargebacks on deposits.
-- Reports the final state of every account.
-
-The engine doesn't do these things yet:
-
-- Read several inputs at once, process records in parallel, or keep state between runs.
-- Unlock an account.
-- Dispute a withdrawal.
-- Dispute part of a deposit, or track a deadline or a reason for a dispute.
-- Handle more than one currency per client.
-- Charge fees or interest, or do anything else that multiplies or divides an amount.
-
-The first goal is correct behavior on the base cases. Work on high load comes later and must not change any rule or invariant in this folder.
