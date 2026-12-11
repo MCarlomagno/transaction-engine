@@ -9,7 +9,7 @@ use crate::errors::{FatalError, Malformed};
 use crate::record::{ClientId, Record};
 
 mod input;
-use input::{CsvInput, MAX_FIELDS};
+use input::CsvInput;
 
 pub(crate) struct Csv;
 
@@ -26,11 +26,11 @@ impl Csv {
         input: impl Read,
     ) -> Result<impl Iterator<Item = Result<InputRow<Record>, FatalError>>, FatalError> {
         let mut reader = CsvInput::new(input);
-        let header = reader.next(MAX_FIELDS)?.ok_or(FatalError::MissingHeader)?;
-        let width = Self::header_width(header)?;
+        let header = reader.next()?.ok_or(FatalError::MissingHeader)?;
+        Self::validate_header(header)?;
 
         Ok(iter::from_fn(move || {
-            let row = reader.next(width).transpose()?;
+            let row = reader.next().transpose()?;
             Some(row.map(|row| InputRow {
                 line: row.line,
                 record: row.record.and_then(Self::parse_record),
@@ -38,22 +38,16 @@ impl Csv {
         }))
     }
 
-    fn header_width(header: InputRow<&ByteRecord>) -> Result<usize, FatalError> {
+    fn validate_header(header: InputRow<&ByteRecord>) -> Result<(), FatalError> {
         let invalid = |reason| FatalError::InvalidHeader {
             line: header.line,
             reason,
         };
         let fields = header.record.map_err(|err| invalid(err.to_string()))?;
-        // Validate every header field, including the optional columns.
         let row = StringRecord::from_byte_record(fields.clone())
             .map_err(|err| invalid(err.to_string()))?;
-        if row
-            .iter()
-            .take(Self::HEADER.len())
-            .map(str::trim)
-            .eq(Self::HEADER)
-        {
-            Ok(row.len())
+        if row.iter().map(str::trim).eq(Self::HEADER) {
+            Ok(())
         } else {
             Err(FatalError::WrongHeader)
         }
@@ -93,15 +87,17 @@ mod tests {
     use crate::record::Kind;
 
     #[test]
-    fn reads_quoted_fields_whitespace_and_extra_columns() {
+    fn reads_quoted_fields_and_rejects_extra_columns() {
         let input = concat!(
             "\n \t \n\"\"\n",
-            "type, client, tx, amount, note\n\n   \n\" \"\n",
-            "deposit , \u{2003}1\u{2003} , 1 ,\" 1.5 \",\"first, \"\"deposit\"\"\"\n",
+            "type, client, tx, amount\n\n   \n\" \"\n",
+            "deposit , \u{2003}1\u{2003} , 1 ,\" 1.5 \"\n",
             "dispute, 1, 1\n",
+            "dispute,1,1,\"a comma, inside quotes\"\n",
             "deposit,1,2, \"1.5\"\n",
             "deposit,1,2,\"1.5\"0\n",
-            "deposit,1,2,1,note,extra\n",
+            "deposit,1,2,1,note\n",
+            "dispute,1,1,,\n",
             "\"un\"\"known\",1,2,1\n",
             "deposit,1,4,1,000.50\n",
             "deposit,1,3,\"1.5\n",
@@ -125,15 +121,13 @@ mod tests {
             [
                 Ok(deposit),
                 Ok(dispute),
+                Ok(dispute),
                 Err(Malformed::UnexpectedQuote),
                 Err(Malformed::TextAfterQuote),
-                Err(Malformed::TooManyFields(5)),
+                Err(Malformed::TooManyFields),
+                Err(Malformed::TooManyFields),
                 Err(Malformed::UnknownType("un\"known".to_owned())),
-                Ok(Record {
-                    tx: 4,
-                    kind: Kind::Deposit(Amount::parse("1").unwrap()),
-                    ..deposit
-                }),
+                Err(Malformed::TooManyFields),
                 Err(Malformed::UnclosedQuote),
                 Ok(Record { tx: 3, ..deposit })
             ]
@@ -142,14 +136,14 @@ mod tests {
 
     #[test]
     fn validates_utf8_in_the_fields_each_record_uses() {
-        let input = b"type,client,tx,amount,note\n\
+        let input = b"type,client,tx,amount\n\
             \xff,1,1,5\n\
             deposit,\xff,1,5\n\
             deposit,1,\xff,5\n\
             deposit,1,1,\xff\n\
             withdrawal,1,2,\xff\n\
-            deposit,1,1,5,\xff\n\
-            withdrawal,1,2,1,\xff\n\
+            deposit,1,1,5\n\
+            withdrawal,1,2,1\n\
             dispute,1,1,\xff\n\
             resolve,1,1,\xff\n\
             chargeback,1,1,\xff\n";
@@ -197,22 +191,19 @@ mod tests {
 
     #[test]
     fn invalid_header_is_fatal() {
-        let wide = format!("type,client,tx,amount{}\n", ",note".repeat(MAX_FIELDS - 4));
-        assert!(Csv::records(wide.as_bytes()).is_ok());
-        let too_wide = format!("{},note\n", wide.trim_end());
         let too_long = format!(
-            "type,client,tx,amount,{}\n",
-            "a".repeat(input::MAX_RECORD_BYTES)
+            "type,client,tx,amount{}\n",
+            " ".repeat(input::MAX_RECORD_BYTES)
         );
         let headers: &[&[u8]] = &[
             b"kind,client,tx,amount\n",
             b"type,client,tx\n",
             b"deposit,1,1,1.0\n",
             b"type,client,tx,\xff\n",
-            b"type,client,tx,amount,\xff\n",
-            b"type,client,tx,amount,\"open\n",
+            b"type,client,tx,\"open\n",
+            b"type,client,tx,amount,note\n",
+            b"type,client,tx,amount,\n",
             b"\n\xef\xbb\xbftype,client,tx,amount\n",
-            too_wide.as_bytes(),
             too_long.as_bytes(),
         ];
         for &header in headers {
@@ -223,12 +214,12 @@ mod tests {
 
     #[test]
     fn enforces_the_record_byte_limit_and_continues() {
-        let start = "deposit,1,1,1,";
+        let start = "deposit,1,1,1";
         let line = format!(
             "{start}{}",
-            "a".repeat(input::MAX_RECORD_BYTES - start.len())
+            " ".repeat(input::MAX_RECORD_BYTES - start.len())
         );
-        let input = format!("type,client,tx,amount,note\r\n{line}x\r\n{line}\rdispute,1,1");
+        let input = format!("type,client,tx,amount\r\n{line} \r\n{line}\rdispute,1,1");
         let mut rows = Csv::records(input.as_bytes()).unwrap();
         let oversized = rows.next().unwrap().unwrap();
         assert_eq!(oversized.line, 2);

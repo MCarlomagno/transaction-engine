@@ -11,7 +11,7 @@ pub enum FatalError {
     Read(#[source] ::csv::Error),
     #[error("the input has no header row")]
     MissingHeader,
-    #[error("the header row must start with {}", Csv::HEADER.join(","))]
+    #[error("the header row must be {}", Csv::HEADER.join(","))]
     WrongHeader,
     #[error("invalid header on line {line}: {reason}")]
     InvalidHeader { line: u64, reason: String },
@@ -24,8 +24,8 @@ pub enum FatalError {
 pub(crate) enum Malformed {
     #[error("record exceeds {0} bytes")]
     RecordTooLong(usize),
-    #[error("record has more than {0} fields")]
-    TooManyFields(usize),
+    #[error("record has more than {} fields", Csv::HEADER.len())]
+    TooManyFields,
     #[error("unexpected quote in an unquoted field")]
     UnexpectedQuote,
     #[error("unexpected text after a closing quote")]

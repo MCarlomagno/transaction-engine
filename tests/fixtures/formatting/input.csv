@@ -1,8 +1,8 @@
-type, client, tx, amount, note
-deposit, 2, 10, 2.5, first deposit
+type, client, tx, amount
+deposit, 2, 10, 2.5
 
 deposit,    1, 11,   1.2345
    
-withdrawal, 1, 12, 0.0345,"extra, fields"
+withdrawal, 1, 12," 0.0345 "
 dispute, 2, 10
 deposit, 3, 13, 007.50

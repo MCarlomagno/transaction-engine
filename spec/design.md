@@ -1,39 +1,37 @@
 # Design
 
-The engine processes one CSV file in a single pass. Each record sees the effects of earlier records in file order. The engine never retries a rejected record.
+## Components
 
-## Input and output
+The CLI reads one row at a time. The processing loop sends each parsed record to the payment engine and reports any rejection. At the end of the file, it passes the final accounts to the CSV writer.
 
-Run `cargo run -- path/to/input.csv > accounts.csv`.
+```mermaid
+flowchart LR
+    reader["CSV reader"] -->|Record or parse error| loop["Processing loop"]
+    loop -->|Parsed record| engine["Payment engine"]
+    engine -->|Applied or rejected| loop
+    loop -->|Rejection| diagnostics["Diagnostics"]
+    loop -->|Final accounts| writer["CSV writer"]
+```
 
-- The first nonblank line is a UTF-8 header starting with `type,client,tx,amount`. Extra columns are optional and must be declared in the header (128 columns maximum). Each record occupies one physical line of up to 64 KiB, excluding its line ending.
-- Every record needs a lowercase type, a `u16` client ID and a `u32` transaction ID. The reader trims fields and checks UTF-8 in the fields the record uses. Deposits and withdrawals require a positive amount written in digits with an optional decimal fraction of one to four digits. Dispute actions ignore `amount` and may omit it.
-- Output starts with `client,available,held,total,locked`, followed by one row per account in ascending client ID order. Amounts have four decimal places and `locked` is `true` or `false`.
+## Ledger state
 
-## Payment rules
+The payment engine keeps accounts and payment history in memory for the run.
 
-A deposit or withdrawal requires an unlocked account and an ID unused by any client. Only an applied deposit or withdrawal reserves its ID. Dispute actions use the original amount of an earlier deposit owned by the same client. They can still apply on a locked account.
+- The engine looks up **accounts** by client ID. Each account stores its available funds, held funds and lock status. Its total is the sum of the two balances.
+- The engine looks up **payments** by transaction ID. For deposits it keeps the client, amount and dispute state. For withdrawals it keeps just the ID to detect duplicates.
 
-| Record | Effect |
-|---|---|
-| `deposit` | Add the amount to available funds and store the deposit as undisputed. |
-| `withdrawal` | Subtract the amount from available funds if they cover it. |
-| `dispute` | Move an undisputed deposit's amount from available to held. Available can become negative. |
-| `resolve` | Move a disputed deposit's amount back to available. The deposit can be disputed again. |
-| `chargeback` | Remove a disputed deposit's amount from held and permanently lock the account. The chargeback is final. |
+The engine checks the proposed balances before it updates the account and payment history together.
 
-Held funds equal the sum of the client's deposits under dispute. Total equals available plus held.
+## Deposit lifecycle
 
-## Accounts and transactions
+```mermaid
+stateDiagram-v2
+    state "Charged back" as ChargedBack
+    [*] --> Undisputed : deposit
+    Undisputed --> Disputed : dispute
+    Disputed --> Undisputed : resolve
+    Disputed --> ChargedBack : chargeback
+    ChargedBack --> [*]
+```
 
-The first well-formed record for a client creates an empty, unlocked account before payment checks. A rejected withdrawal can therefore leave an empty account. A malformed row creates none.
-
-`Amount` counts ten-thousandths in an `i64`. The engine uses checked addition and subtraction and rejects a record if available, held or total would go out of range. Balances, the lock and transaction history change together after all checks pass.
-
-A `BTreeMap` keeps accounts in client ID order. A `HashMap` stores each applied deposit's client, amount and dispute state by transaction ID. For withdrawals it only records that the ID is used.
-
-## Errors
-
-For each rejected record, the engine writes one line to standard error with the physical line number and reason, then continues. A completed run exits with status 0 even with rejections.
-
-Argument, header and input I/O errors stop the run before any accounts are written. The engine flushes rejection diagnostics before writing accounts, so a diagnostic write or flush failure also leaves standard output empty. A failure writing or flushing the account table can leave partial output. All of these errors exit non-zero.
+Each deposit has its own dispute state. A chargeback is final for that deposit and locks the client's account. Disputes on other deposits can still be opened or settled.

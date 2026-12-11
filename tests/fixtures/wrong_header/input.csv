@@ -1,2 +1,2 @@
-kind,client,tx,amount
+type,client,tx,amount,note
 deposit,1,1,1.0

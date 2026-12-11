@@ -1,4 +1,4 @@
-//! Applies the payment rules in `spec/design.md` to client accounts.
+//! Applies the payment rules in `spec/README.md` to client accounts.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -312,6 +312,7 @@ mod tests {
             (dispute(1, 1), OK, "0.0000 50.0000 50.0000 false"),
             (resolve(1, 1), OK, "50.0000 0.0000 50.0000 false"),
             (dispute(1, 1), OK, "0.0000 50.0000 50.0000 false"),
+            (resolve(1, 1), OK, "50.0000 0.0000 50.0000 false"),
         ]);
     }
 

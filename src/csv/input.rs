@@ -3,11 +3,10 @@ use std::str;
 
 use ::csv::ByteRecord;
 
-use super::InputRow;
+use super::{Csv, InputRow};
 use crate::errors::{FatalError, Malformed};
 
 pub(super) const MAX_RECORD_BYTES: usize = 64 * 1024;
-pub(super) const MAX_FIELDS: usize = 128;
 
 #[derive(Clone, Copy)]
 enum FieldState {
@@ -40,16 +39,13 @@ impl<R: Read> CsvInput<R> {
         }
     }
 
-    pub(super) fn next(
-        &mut self,
-        max_fields: usize,
-    ) -> Result<Option<InputRow<&ByteRecord>>, FatalError> {
+    pub(super) fn next(&mut self) -> Result<Option<InputRow<&ByteRecord>>, FatalError> {
         while self
             .read_line()
             .map_err(|err| FatalError::Read(err.into()))?
         {
             self.line_number = self.line_number.saturating_add(1);
-            let parsed = self.decode(max_fields);
+            let parsed = self.decode();
             if parsed.is_ok()
                 && self.fields.len() == 1
                 && str::from_utf8(self.fields.as_slice()).is_ok_and(|field| field.trim().is_empty())
@@ -94,7 +90,7 @@ impl<R: Read> CsvInput<R> {
         Ok(false)
     }
 
-    fn decode(&mut self, max_fields: usize) -> Result<(), Malformed> {
+    fn decode(&mut self) -> Result<(), Malformed> {
         if self.bytes.len() > MAX_RECORD_BYTES {
             return Err(Malformed::RecordTooLong(MAX_RECORD_BYTES));
         }
@@ -118,8 +114,8 @@ impl<R: Read> CsvInput<R> {
                 (Quoted, _) => self.field.push(byte),
                 (_, b',') => {
                     self.fields.push_field(&self.field);
-                    if self.fields.len() == max_fields {
-                        return Err(Malformed::TooManyFields(max_fields));
+                    if self.fields.len() == Csv::HEADER.len() {
+                        return Err(Malformed::TooManyFields);
                     }
                     self.field.clear();
                     state = Start;

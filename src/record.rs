@@ -32,7 +32,7 @@ pub enum Kind {
 impl Record {
     /// Consumes the type, IDs and, for a deposit or withdrawal, the amount.
     ///
-    /// The CSV reader checks the header width before passing trimmed fields here.
+    /// The CSV reader rejects extra columns before passing trimmed fields here.
     pub fn from_fields<'a>(
         mut fields: impl Iterator<Item = Result<&'a str, Malformed>>,
     ) -> Result<Self, Malformed> {
@@ -135,12 +135,6 @@ mod tests {
             parse(&["dispute", "1", "2", "junk"]),
             record(1, 2, Kind::Dispute)
         );
-    }
-
-    #[test]
-    fn reads_only_payment_fields_from_a_row_with_metadata() {
-        let fields = ["deposit", "1", "2", "3.0", "extra", "more"];
-        assert_eq!(parse(&fields), record(1, 2, Kind::Deposit(amount("3"))));
     }
 
     #[test]

@@ -69,7 +69,7 @@ fn locked_account() {
     check_fixture("locked_account", 2);
 }
 
-/// Whitespace, extra columns, blank lines, four decimal places and
+/// Whitespace, quoted amounts, blank lines, four decimal places and
 /// unordered clients.
 #[test]
 fn formatting() {
@@ -85,7 +85,7 @@ fn windows_line_endings() {
 /// type, missing amount, too many decimals, negative amount, zero amount,
 /// unreadable client, reused ID, unknown deposit, wrong client, insufficient
 /// funds for a new client, resolve without a dispute, too few fields,
-/// an undeclared column, and a quoted amount with a thousands separator.
+/// an extra field, and a quoted amount with a thousands separator.
 #[test]
 fn rejected_records() {
     check_fixture("rejected_records", 15);
