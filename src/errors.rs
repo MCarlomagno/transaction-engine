@@ -13,6 +13,8 @@ pub enum FatalError {
     MissingHeader,
     #[error("the header row must start with {}", Csv::HEADER.join(","))]
     WrongHeader,
+    #[error("invalid header on line {line}: {reason}")]
+    InvalidHeader { line: u64, reason: String },
     #[error("failed to write the output: {0}")]
     Write(#[source] io::Error),
 }
@@ -20,6 +22,16 @@ pub enum FatalError {
 /// Why a row can't be read as a record.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum Malformed {
+    #[error("record exceeds {0} bytes")]
+    RecordTooLong(usize),
+    #[error("record has more than {0} fields")]
+    TooManyFields(usize),
+    #[error("unexpected quote in an unquoted field")]
+    UnexpectedQuote,
+    #[error("unexpected text after a closing quote")]
+    TextAfterQuote,
+    #[error("quoted field is not closed on this line")]
+    UnclosedQuote,
     #[error("{0}")]
     UnreadableCsv(String),
     #[error("unknown record type `{}`", .0.escape_debug())]
@@ -28,6 +40,16 @@ pub(crate) enum Malformed {
     MissingField(&'static str),
     #[error("invalid {field} `{}`", .value.escape_debug())]
     InvalidField { field: &'static str, value: String },
+}
+
+impl Malformed {
+    /// Copies at most 64 characters of a field into a rejection diagnostic.
+    pub(crate) fn preview(value: &str) -> String {
+        match value.char_indices().nth(64) {
+            Some((end, _)) => format!("{}…", &value[..end]),
+            None => value.to_owned(),
+        }
+    }
 }
 
 /// Why the engine rejected a well-formed record.

@@ -129,9 +129,9 @@ The engine rejects a record for one of three kinds of reason:
 | Business rule | Insufficient available funds, locked account, transaction ID already used |
 | Bad reference | A dispute action for a deposit that doesn't exist, belongs to another client or is in the wrong dispute state |
 
-A record is malformed when a required field contains invalid UTF-8, its type is unknown, its client ID or transaction ID can't be read, or a deposit or withdrawal has an invalid or missing amount.
+A record is malformed when it exceeds the [CSV size or column limits](input-output.md#how-the-engine-reads-a-row), has invalid quoting, contains invalid UTF-8 in a required field, names an unknown type, has an unreadable client or transaction ID, or supplies an invalid or missing amount for a deposit or withdrawal.
 
-The engine skips each rejected record and writes one diagnostic line to standard error. The message gives an approximate input line number and the reason. Embedded carriage returns and newlines in field values appear as `\r` and `\n`. Processing continues with the next record.
+The engine skips each rejected record and writes one diagnostic line to standard error. The message gives its physical input line number, counting from 1 and including blank lines, and the reason. A field preview includes up to 64 Unicode characters, escapes control characters and ends in `…` when truncated. Processing continues with the next physical line.
 
 A completed run exits with code 0 even if it rejected records.
 
@@ -141,7 +141,7 @@ The CLI exits with a non-zero status on a fatal error and reports it on standard
 
 The CLI requires exactly one input path. Missing or extra arguments, a file that cannot be opened, a read failure at any point, or a missing, wrong or unreadable header all stop the run before any accounts are written.
 
-A failure writing a rejection diagnostic or writing or flushing the account table is also fatal. If standard output fails partway through the table, the reader may already have received the header and some account data.
+A failure writing or flushing rejection diagnostics is fatal. The engine flushes pending diagnostics before it writes accounts. It also flushes earlier rejections if a later input read fails. A failure writing or flushing the account table is also fatal. If standard output fails partway through the table, the reader may already have received the header and some account data.
 
 ## Dispute actions that arrive at the wrong time
 

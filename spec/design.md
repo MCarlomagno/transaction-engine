@@ -4,7 +4,7 @@ This document describes how the code is built and tested. For what the engine do
 
 ## How it works
 
-The engine makes one pass over the file. `Csv::records` validates the whole header as UTF-8. It then reads data rows as bytes and decodes fields as `Record` consumes them. Each row carries the reader's approximate input line number, which can point before the record after blank lines or CRLF line endings. `run` applies each record as it arrives and reports rejections. After the reader reaches the end of the file, `Csv::write_accounts` prints the accounts.
+The engine makes one pass over the file. `CsvInput` reads physical lines, tracks their line numbers and validates quoting. `Csv::records` validates the whole header as UTF-8 and uses its width to check each data row. `Record` decodes only the fields it needs. `run` applies each parsed record and reports rejections. At the end of the input it flushes the rejection writer before `Csv::write_accounts` prints the accounts.
 
 The engine keeps two maps in memory:
 
@@ -29,7 +29,7 @@ The parser accepts plain digits with up to four decimal places, such as `1`, `1.
 
 ## Efficiency
 
-The engine reads one row at a time and reuses one buffer for all data rows. The `csv` crate buffers reads, and the output goes through a `BufWriter`.
+The reader reuses buffers for the physical line, the field being decoded and the fields of the current record. It reads from a `BufReader` and retains up to one byte beyond the [line limit](input-output.md#how-the-engine-reads-a-row) to detect overflow. It consumes the rest of an oversized line in chunks. The CLI buffers both account output and rejection diagnostics. An input filename in a file-open error is escaped so the diagnostic stays on one line.
 
 Memory grows with the number of applied transactions, because a dispute can point to any earlier deposit. With a release build, a generated file of one million rows took under a second and about 110 MB of memory.
 

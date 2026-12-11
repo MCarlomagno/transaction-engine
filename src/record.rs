@@ -32,7 +32,7 @@ pub enum Kind {
 impl Record {
     /// Consumes the type, IDs and, for a deposit or withdrawal, the amount.
     ///
-    /// The fields must already be trimmed.
+    /// The CSV reader checks the header width before passing trimmed fields here.
     pub fn from_fields<'a>(
         mut fields: impl Iterator<Item = Result<&'a str, Malformed>>,
     ) -> Result<Self, Malformed> {
@@ -46,7 +46,7 @@ impl Record {
             "dispute" => Kind::Dispute,
             "resolve" => Kind::Resolve,
             "chargeback" => Kind::Chargeback,
-            other => return Err(Malformed::UnknownType(other.to_owned())),
+            other => return Err(Malformed::UnknownType(Malformed::preview(other))),
         };
         Ok(Self { client, tx, kind })
     }
@@ -57,7 +57,7 @@ impl Record {
         }
         value.parse().map_err(|_| Malformed::InvalidField {
             field,
-            value: value.to_owned(),
+            value: Malformed::preview(value),
         })
     }
 
@@ -70,7 +70,7 @@ impl Record {
             .filter(|amount| *amount > Amount::ZERO)
             .ok_or_else(|| Malformed::InvalidField {
                 field: "amount",
-                value: value.to_owned(),
+                value: Malformed::preview(value),
             })
     }
 }
@@ -138,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn ignores_fields_after_the_fourth() {
+    fn reads_only_payment_fields_from_a_row_with_metadata() {
         let fields = ["deposit", "1", "2", "3.0", "extra", "more"];
         assert_eq!(parse(&fields), record(1, 2, Kind::Deposit(amount("3"))));
     }
@@ -149,6 +149,12 @@ mod tests {
             let expected = Err(Malformed::UnknownType(name.to_owned()));
             assert_eq!(parse(&[name, "1", "2", "3.0"]), expected);
         }
+        let prefix = "é".repeat(64);
+        let name = format!("{prefix}tail");
+        assert_eq!(
+            parse(&[&name, "1", "2"]),
+            Err(Malformed::UnknownType(format!("{prefix}…")))
+        );
     }
 
     #[test]
@@ -189,5 +195,10 @@ mod tests {
                 invalid("amount", value)
             );
         }
+        let prefix = "9".repeat(64);
+        assert_eq!(
+            parse(&["deposit", "1", "2", &format!("{prefix}10")]),
+            invalid("amount", &format!("{prefix}…"))
+        );
     }
 }

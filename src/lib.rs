@@ -23,25 +23,32 @@ use errors::FatalError;
 /// to `output`.
 ///
 /// Reports each rejected record on `rejections` and keeps reading.
-/// Writes the accounts once the input has been read successfully.
-/// A write failure can leave a prefix of the account table in `output`.
+/// Writes the accounts after reading the whole input and flushing pending
+/// diagnostics. If an input read fails, earlier rejections are still flushed.
+/// A failure writing or flushing `output` can leave a prefix of the account table.
 pub fn run(
     input: impl Read,
     output: impl Write,
     mut rejections: impl Write,
 ) -> Result<(), FatalError> {
     let mut engine = Engine::default();
-    for row in Csv::records(input)? {
+    let mut reported = false;
+    let read = Csv::records(input)?.try_for_each(|row| {
         let row = row?;
         match row.record {
-            Ok(record) => {
-                if let Err(rejection) = engine.apply(record) {
-                    report_rejection(&mut rejections, row.line, rejection)?;
-                }
-            }
-            Err(malformed) => report_rejection(&mut rejections, row.line, malformed)?,
+            Ok(record) => match engine.apply(record) {
+                Ok(()) => return Ok(()),
+                Err(reason) => report_rejection(&mut rejections, row.line, reason)?,
+            },
+            Err(reason) => report_rejection(&mut rejections, row.line, reason)?,
         }
-    }
+        reported = true;
+        Ok(())
+    });
+    // Deliver earlier diagnostics even when a later input read failed.
+    let flushed = if reported { rejections.flush() } else { Ok(()) };
+    read?;
+    flushed.map_err(FatalError::Write)?;
     Csv::write_accounts(engine.accounts(), output).map_err(FatalError::Write)
 }
 
@@ -89,29 +96,35 @@ mod tests {
 
     #[test]
     fn reports_rejected_records_and_continues() {
-        let input = concat!(
-            "type,client,tx,amount\n",
-            "withdrawal,1,1,5\n",
-            "transfer,1,2,5\n",
-            "\"odd\nname\",1,2,5\n",
-            "deposit,1,2,\"bad\r\namount\"\n",
-            "deposit,1,3,5\n",
-        );
-        let (result, output, rejections) = run_on(input.as_bytes());
-        assert!(result.is_ok());
-        assert_eq!(
-            output,
-            "client,available,held,total,locked\n1,5.0000,0.0000,5.0000,false\n"
-        );
-        assert_eq!(
-            rejections,
-            [
-                "rejected record near line 2: insufficient available funds",
-                "rejected record near line 3: unknown record type `transfer`",
-                "rejected record near line 4: unknown record type `odd\\nname`",
-                "rejected record near line 6: invalid amount `bad\\r\\namount`",
+        for ending in ["\n", "\r\n", "\r"] {
+            let input = [
+                "type,client,tx,amount",
+                "withdrawal,1,1,5",
+                "transfer,1,2,5",
+                "",
+                "\"odd\tname\",1,2,5",
+                "deposit,9,3,\"bad",
+                "deposit,1,3,5",
             ]
-        );
+            .join(ending);
+            // Split immediately after the header's first terminator byte.
+            let (first, rest) = input.as_bytes().split_at("type,client,tx,amount".len() + 1);
+            let (result, output, rejections) = run_on(first.chain(rest));
+            assert!(result.is_ok());
+            assert_eq!(
+                output,
+                "client,available,held,total,locked\n1,5.0000,0.0000,5.0000,false\n"
+            );
+            assert_eq!(
+                rejections,
+                [
+                    "rejected record near line 2: insufficient available funds",
+                    "rejected record near line 3: unknown record type `transfer`",
+                    "rejected record near line 5: unknown record type `odd\\tname`",
+                    "rejected record near line 6: quoted field is not closed on this line",
+                ]
+            );
+        }
     }
 
     #[test]
@@ -125,14 +138,29 @@ mod tests {
         let input = "type,client,tx,amount\ndeposit,1,1,1.0\nwithdrawal,1,2,5\n"
             .as_bytes()
             .chain(FailingReader);
-        let (result, output, rejections) = run_on(input);
+        let mut output = Vec::new();
+        let mut rejections = io::BufWriter::new(Vec::new());
+        let result = run(input, &mut output, &mut rejections);
         assert!(matches!(result, Err(FatalError::Read(_))));
         assert!(output.is_empty());
-        assert_eq!(rejections.len(), 1);
+        assert_eq!(
+            rejections.get_ref(),
+            b"rejected record near line 3: insufficient available funds\n"
+        );
     }
 
     #[test]
     fn write_errors_are_fatal() {
+        struct FailsOnFlush;
+        impl io::Write for FailsOnFlush {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush failure"))
+            }
+        }
+
         let input = "type,client,tx,amount\nwithdrawal,1,1,5\ndeposit,1,2,5\n";
         let header = b"client,available,held,total,locked\n";
         let mut partial = vec![0; header.len()];
@@ -144,6 +172,20 @@ mod tests {
         let result = run(input.as_bytes(), &mut output, &mut [][..]);
         assert!(matches!(result, Err(FatalError::Write(_))));
         assert!(output.is_empty());
+
+        let result = run(
+            input.as_bytes(),
+            &mut output,
+            io::BufWriter::new(&mut [][..]),
+        );
+        assert!(matches!(result, Err(FatalError::Write(_))));
+        assert!(output.is_empty());
+
+        let result = run(input.as_bytes(), FailsOnFlush, io::sink());
+        assert!(matches!(result, Err(FatalError::Write(_))));
+
+        let valid = b"type,client,tx,amount\ndeposit,1,1,5\n";
+        assert!(run(valid.as_slice(), io::sink(), FailsOnFlush).is_ok());
     }
 
     /// A record type, a small number, a decimal, or arbitrary text.

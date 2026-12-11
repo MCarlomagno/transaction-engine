@@ -2,17 +2,20 @@ use std::io::{self, Read, Write};
 use std::iter;
 use std::str;
 
-use ::csv::{ByteRecord, Reader, ReaderBuilder, StringRecord};
+use ::csv::{ByteRecord, StringRecord};
 
 use crate::account::Account;
 use crate::errors::{FatalError, Malformed};
 use crate::record::{ClientId, Record};
 
+mod input;
+use input::{CsvInput, MAX_FIELDS};
+
 pub(crate) struct Csv;
 
-pub(crate) struct InputRow {
+pub(crate) struct InputRow<T> {
     pub(crate) line: u64,
-    pub(crate) record: Result<Record, Malformed>,
+    pub(crate) record: Result<T, Malformed>,
 }
 
 impl Csv {
@@ -21,56 +24,39 @@ impl Csv {
     /// Validates the header and yields each subsequent nonblank row in input order.
     pub(crate) fn records(
         input: impl Read,
-    ) -> Result<impl Iterator<Item = Result<InputRow, FatalError>>, FatalError> {
-        let mut reader = ReaderBuilder::new()
-            .has_headers(false)
-            // A dispute action can have three fields, and any row can have extra fields.
-            .flexible(true)
-            .from_reader(input);
-        Self::check_header(&mut reader)?;
-        let mut row = ByteRecord::new();
+    ) -> Result<impl Iterator<Item = Result<InputRow<Record>, FatalError>>, FatalError> {
+        let mut reader = CsvInput::new(input);
+        let header = reader.next(MAX_FIELDS)?.ok_or(FatalError::MissingHeader)?;
+        let width = Self::header_width(header)?;
 
         Ok(iter::from_fn(move || {
-            loop {
-                // After blank lines or CRLF the CSV position can point before the row.
-                let line = reader.position().line();
-                let record = match reader.read_byte_record(&mut row) {
-                    Ok(false) => return None,
-                    Ok(true) if Self::is_blank(&row) => continue,
-                    Ok(true) => Self::parse_record(&row),
-                    Err(err) if err.is_io_error() => return Some(Err(FatalError::Read(err))),
-                    Err(err) => Err(Malformed::UnreadableCsv(err.to_string())),
-                };
-                return Some(Ok(InputRow { line, record }));
-            }
+            let row = reader.next(width).transpose()?;
+            Some(row.map(|row| InputRow {
+                line: row.line,
+                record: row.record.and_then(Self::parse_record),
+            }))
         }))
     }
 
-    fn check_header(reader: &mut Reader<impl Read>) -> Result<(), FatalError> {
-        // Reading a StringRecord validates the entire header, including extra columns.
-        let mut row = StringRecord::new();
-        loop {
-            if !reader.read_record(&mut row).map_err(FatalError::Read)? {
-                return Err(FatalError::MissingHeader);
-            }
-            if !Self::is_blank(row.as_byte_record()) {
-                break;
-            }
-        }
+    fn header_width(header: InputRow<&ByteRecord>) -> Result<usize, FatalError> {
+        let invalid = |reason| FatalError::InvalidHeader {
+            line: header.line,
+            reason,
+        };
+        let fields = header.record.map_err(|err| invalid(err.to_string()))?;
+        // Validate every header field, including the optional columns.
+        let row = StringRecord::from_byte_record(fields.clone())
+            .map_err(|err| invalid(err.to_string()))?;
         if row
             .iter()
             .take(Self::HEADER.len())
             .map(str::trim)
             .eq(Self::HEADER)
         {
-            Ok(())
+            Ok(row.len())
         } else {
             Err(FatalError::WrongHeader)
         }
-    }
-
-    fn is_blank(row: &ByteRecord) -> bool {
-        row.len() == 1 && str::from_utf8(row.as_slice()).is_ok_and(|field| field.trim().is_empty())
     }
 
     fn parse_record(row: &ByteRecord) -> Result<Record, Malformed> {
@@ -111,10 +97,15 @@ mod tests {
         let input = concat!(
             "\n \t \n\"\"\n",
             "type, client, tx, amount, note\n\n   \n\" \"\n",
-            "deposit , \u{2003}1\u{2003} , 1 ,\" 1.5 \", first\n",
+            "deposit , \u{2003}1\u{2003} , 1 ,\" 1.5 \",\"first, \"\"deposit\"\"\"\n",
             "dispute, 1, 1\n",
             "deposit,1,2, \"1.5\"\n",
-            "deposit,1,3,\"1.5",
+            "deposit,1,2,\"1.5\"0\n",
+            "deposit,1,2,1,note,extra\n",
+            "\"un\"\"known\",1,2,1\n",
+            "deposit,1,4,1,000.50\n",
+            "deposit,1,3,\"1.5\n",
+            "deposit,1,3,\"1.5\"",
         );
         let records: Vec<_> = Csv::records(input.as_bytes())
             .unwrap()
@@ -129,16 +120,21 @@ mod tests {
             kind: Kind::Dispute,
             ..deposit
         };
-        let literal_quotes = Malformed::InvalidField {
-            field: "amount",
-            value: "\"1.5\"".to_owned(),
-        };
         assert_eq!(
             records,
             [
                 Ok(deposit),
                 Ok(dispute),
-                Err(literal_quotes),
+                Err(Malformed::UnexpectedQuote),
+                Err(Malformed::TextAfterQuote),
+                Err(Malformed::TooManyFields(5)),
+                Err(Malformed::UnknownType("un\"known".to_owned())),
+                Ok(Record {
+                    tx: 4,
+                    kind: Kind::Deposit(Amount::parse("1").unwrap()),
+                    ..deposit
+                }),
+                Err(Malformed::UnclosedQuote),
                 Ok(Record { tx: 3, ..deposit })
             ]
         );
@@ -146,7 +142,7 @@ mod tests {
 
     #[test]
     fn validates_utf8_in_the_fields_each_record_uses() {
-        let input = b"type,client,tx,amount\n\
+        let input = b"type,client,tx,amount,note\n\
             \xff,1,1,5\n\
             deposit,\xff,1,5\n\
             deposit,1,\xff,5\n\
@@ -181,13 +177,17 @@ mod tests {
 
     #[test]
     fn header_only_yields_no_records() {
-        let mut rows = Csv::records("type,client,tx,amount\n".as_bytes()).unwrap();
-        assert!(rows.next().is_none());
+        let input = b"\xef\xbb\xbf\"type\",client,tx,amount\r\n";
+        for split in 0..=input.len() {
+            let (first, rest) = input.split_at(split);
+            let mut rows = Csv::records(first.chain(rest)).unwrap();
+            assert!(rows.next().is_none());
+        }
     }
 
     #[test]
     fn missing_header_is_fatal() {
-        for input in ["", "\n \t \n"] {
+        for input in ["", "\n \t \n", "\u{feff}"] {
             assert!(matches!(
                 Csv::records(input.as_bytes()),
                 Err(FatalError::MissingHeader)
@@ -197,17 +197,53 @@ mod tests {
 
     #[test]
     fn invalid_header_is_fatal() {
+        let wide = format!("type,client,tx,amount{}\n", ",note".repeat(MAX_FIELDS - 4));
+        assert!(Csv::records(wide.as_bytes()).is_ok());
+        let too_wide = format!("{},note\n", wide.trim_end());
+        let too_long = format!(
+            "type,client,tx,amount,{}\n",
+            "a".repeat(input::MAX_RECORD_BYTES)
+        );
         let headers: &[&[u8]] = &[
             b"kind,client,tx,amount\n",
             b"type,client,tx\n",
             b"deposit,1,1,1.0\n",
             b"type,client,tx,\xff\n",
             b"type,client,tx,amount,\xff\n",
+            b"type,client,tx,amount,\"open\n",
+            b"\n\xef\xbb\xbftype,client,tx,amount\n",
+            too_wide.as_bytes(),
+            too_long.as_bytes(),
         ];
         for &header in headers {
             let input = header.chain("type,client,tx,amount\ndeposit,1,1,1.0\n".as_bytes());
             assert!(Csv::records(input).is_err(), "accepted {header:?}");
         }
+    }
+
+    #[test]
+    fn enforces_the_record_byte_limit_and_continues() {
+        let start = "deposit,1,1,1,";
+        let line = format!(
+            "{start}{}",
+            "a".repeat(input::MAX_RECORD_BYTES - start.len())
+        );
+        let input = format!("type,client,tx,amount,note\r\n{line}x\r\n{line}\rdispute,1,1");
+        let mut rows = Csv::records(input.as_bytes()).unwrap();
+        let oversized = rows.next().unwrap().unwrap();
+        assert_eq!(oversized.line, 2);
+        assert_eq!(
+            oversized.record,
+            Err(Malformed::RecordTooLong(input::MAX_RECORD_BYTES))
+        );
+        assert!(matches!(
+            rows.next().unwrap().unwrap().record.unwrap().kind,
+            Kind::Deposit(_)
+        ));
+        let last = rows.next().unwrap().unwrap();
+        assert_eq!(last.line, 4);
+        assert_eq!(last.record.unwrap().kind, Kind::Dispute);
+        assert!(rows.next().is_none());
     }
 
     #[test]

@@ -39,7 +39,7 @@ These assumptions answer questions the requirements leave open. For the full beh
 
 ## State storage
 
-The in-memory design assumes the accounts and applied transaction history for one input file fit in the process's memory budget.
+The in-memory design assumes the accounts and applied transaction history for one input file fit in the process's memory budget. The [CSV reader limits](input-output.md#how-the-engine-reads-a-row) bound the input memory needed for each record.
 
 | Open question | Assumption | Reason |
 |---|---|---|
@@ -55,13 +55,15 @@ On that build, `std::mem::size_of` reported 24 bytes for an `Account` and 24 byt
 | Open question | Assumption | Reason |
 |---|---|---|
 | What happens after a rejected record? | The engine reports the rejection on standard error, skips the record and continues. A completed run with rejections exits with status 0. | Other records can still be processed. |
-| What happens after a fatal error? | The run exits non-zero. Argument, header and input I/O errors leave standard output empty. A failure writing the account table can leave partial output. | Output starts after the entire input has been read. Bytes already delivered to a reader cannot be recalled. |
+| What happens after a fatal error? | The run exits non-zero. Argument, header, input I/O and diagnostic write or flush errors leave standard output empty. A failure writing the account table can leave partial output. | Account output starts after the input has been read and rejection diagnostics have been flushed. |
 
 ## Input and output
 
 | Open question | Assumption | Reason |
 |---|---|---|
 | Does the engine sort the input? | Records are processed in file order. | Row position gives the chronology. A transaction ID identifies a payment. |
+| Can a quoted field span physical lines? | Each record occupies one physical line. Malformed quoting rejects that line. | The following payment can still be processed after a quoting error. |
+| Which extra fields are allowed? | The header declares the maximum number of fields in each row. Declared extra columns may be omitted. | An undeclared comma can split an amount and otherwise change the value booked. |
 | What if the first nonblank row contains invalid UTF-8? | An unreadable first nonblank row is a fatal header error. | That row must supply the header, even if a valid header appears later. |
 | Which fields must be valid UTF-8? | The whole header must be readable. On data rows only the fields used by the record require UTF-8. | An unreadable note or unused dispute amount has no bearing on the payment. |
 | How strict are type names and amount text? | Type names must match their lowercase spelling exactly. Amount text uses digits with an optional decimal fraction. | A single parsing rule makes the accepted input predictable. |

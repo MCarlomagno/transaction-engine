@@ -81,13 +81,14 @@ fn windows_line_endings() {
     check_fixture("windows_line_endings", 0);
 }
 
-/// Every row from line 3 to line 15 is rejected: insufficient funds, unknown
+/// Every row from line 3 to line 17 is rejected: insufficient funds, unknown
 /// type, missing amount, too many decimals, negative amount, zero amount,
 /// unreadable client, reused ID, unknown deposit, wrong client, insufficient
-/// funds for a new client, resolve without a dispute, and too few fields.
+/// funds for a new client, resolve without a dispute, too few fields,
+/// an undeclared column, and a quoted amount with a thousands separator.
 #[test]
 fn rejected_records() {
-    check_fixture("rejected_records", 13);
+    check_fixture("rejected_records", 15);
 }
 
 #[test]
@@ -102,7 +103,11 @@ fn wrong_header_is_fatal() {
 
 #[test]
 fn missing_file_is_fatal() {
-    assert_fatal(run_engine(&[fixture("no_such_fixture", "input.csv")]));
+    let output = run_engine(&[fixture("no_such_fixture", "missing\nfile.csv")]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.lines().count(), 1);
+    assert!(stderr.contains("missing\\nfile.csv"));
+    assert_fatal(output);
 }
 
 #[test]

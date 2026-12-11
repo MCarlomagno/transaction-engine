@@ -4,7 +4,7 @@ The engine reads one CSV file and writes one CSV table to standard output.
 
 ## Input
 
-The first nonblank row is the header. Each nonblank row after it is one record. Every record uses the type and both IDs. Deposits and withdrawals also use the amount.
+The first nonblank line is the header. Each nonblank physical line after it is one record. LF, CRLF and CR are all line endings. The last line may end at EOF. The file may start with a UTF-8 byte-order mark. Every record uses the type and both IDs. Deposits and withdrawals also use the amount.
 
 | Position | Column | Content |
 |---|---|---|
@@ -24,11 +24,13 @@ dispute, 1, 1,
 
 ### How the engine reads a row
 
-- The entire header must be valid UTF-8, including any extra columns. Its first four fields must be `type`, `client`, `tx` and `amount`, in that order. A missing, unreadable or wrong header is a [fatal error](rules.md#fatal-errors).
-- The CSV reader handles quoting before the engine trims surrounding whitespace. An opening quote must be the first byte of the field. For example, `,"1.5"` supplies a valid amount. In `, "1.5"` the quotes are literal and the amount is invalid.
-- Quoted fields can contain commas and line breaks. Within a quoted field, two consecutive quotes represent one literal quote. At end of file the reader finishes an open quoted field, so a final amount written as `"5` is accepted as `5`.
+- A physical line may contain up to 65,536 bytes (64 KiB), counting quotes, commas and any initial byte-order mark. The line ending is excluded. This limit applies before blank lines are skipped. An oversized line before the header is fatal. After the header it produces one rejection, and processing resumes on the next line.
+- The entire header must be valid UTF-8. It has 4 to 128 fields, starting with `type`, `client`, `tx` and `amount` in that order. The remaining header fields declare optional columns. A missing, unreadable or malformed header is a [fatal error](rules.md#fatal-errors).
+- A data row may omit optional fields. A row with more fields than the header is malformed. A trailing comma contributes one empty field.
+- A quoted field starts with a quote at its first byte and closes on the same physical line. Inside it, commas are data and two consecutive quotes represent one quote. The closing quote must be followed immediately by a comma or the end of the line. A quote inside an unquoted field, text after a closing quote, or an unclosed quote makes the line malformed.
+- After decoding a field, the engine trims surrounding whitespace. For example, `," 1.5 "` supplies a valid amount. A space before the opening quote in `, "1.5"` makes the line malformed.
 - Empty lines and records consisting of one empty or whitespace-only field after trimming are skipped, including `""`. This applies before and after the header.
-- On data rows, only the fields used by the record must be valid UTF-8. Invalid bytes in a fifth or later column, or in the amount field of a dispute, resolve or chargeback, are ignored. CSV quoting still determines where fields and records end.
+- On data rows, only the fields used by the record must be valid UTF-8. Invalid bytes in a declared extra column or in the amount field of a dispute action are ignored. The quoting and column-count rules apply to the whole row.
 - Type names are lowercase and must match exactly. `Deposit` and `DEPOSIT` are unknown types.
 - After the header, a nonblank record with fewer than three fields or invalid UTF-8 in a required field is malformed.
 
@@ -47,6 +49,8 @@ The amount of a deposit or a withdrawal is valid when:
 - Its value is inside the range the engine can represent.
 
 Signs, exponents and thousands separators aren't allowed.
+
+For example, export the amount as `1000.50`. With the four-column header, an unquoted `1,000.50` creates a fifth field and the row is rejected. Quoting `"1,000.50"` produces one field with an invalid amount. If the header declares a fifth column, unquoted `1,000.50` supplies an amount of `1` and a fifth-column value of `000.50`.
 
 | Text | Valid | Reason |
 |---|---|---|
@@ -92,4 +96,4 @@ The output follows these rules:
 - Every amount has exactly four decimal places, as in `1.5000`, `0.0000` and `-80.0000`.
 - Available and total can be negative. Held can't.
 - If there are no accounts, the output is only the header row.
-- Argument, header and input I/O errors leave standard output empty. If writing or flushing the account table fails, the process exits non-zero and part of the table may already have reached standard output.
+- Argument, header and input I/O errors leave standard output empty. The engine flushes rejection diagnostics before writing accounts. A diagnostic write or flush failure also leaves standard output empty. If writing or flushing the account table fails, the process exits non-zero and part of the table may already have reached standard output.

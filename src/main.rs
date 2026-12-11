@@ -17,17 +17,16 @@ fn main() -> ExitCode {
     };
     let path = PathBuf::from(path);
 
-    // The csv reader buffers its input, so the file needs no BufReader.
     let input = match File::open(&path) {
         Ok(file) => file,
         Err(err) => {
-            let _ = writeln!(stderr, "error: cannot open {}: {err}", path.display());
+            let _ = writeln!(stderr, "error: cannot open {path:?}: {err}");
             return ExitCode::FAILURE;
         }
     };
     let output = BufWriter::new(io::stdout().lock());
 
-    match transactions_engine::run(input, output, &mut stderr) {
+    match transactions_engine::run(input, output, BufWriter::new(&mut stderr)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
