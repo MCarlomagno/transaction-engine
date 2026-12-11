@@ -1,4 +1,4 @@
-//! Applies records to accounts. The rules are described in `spec/rules.md`.
+//! Applies the payment rules in `spec/design.md` to client accounts.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -161,7 +161,7 @@ mod tests {
         format!("{available} {held} {total} {}", account.locked())
     }
 
-    /// Checks the invariants in `spec/invariants.md` that depend on stored deposits.
+    /// Checks held funds and locks against the stored deposits, and checks that each total fits.
     fn assert_invariants(engine: &Engine) {
         for (&client, account) in &engine.accounts {
             let mut disputed = Amount::ZERO;
@@ -295,8 +295,6 @@ mod tests {
         ]);
     }
 
-    // The four worked examples in spec/rules.md.
-
     #[test]
     fn dispute_after_the_funds_were_withdrawn() {
         check_steps(&[
@@ -351,8 +349,6 @@ mod tests {
             (resolve(1, 2), OK, "20.0000 0.0000 20.0000 true"),
         ]);
     }
-
-    // The "wrong time" table in spec/rules.md.
 
     #[test]
     fn dispute_before_its_deposit() {

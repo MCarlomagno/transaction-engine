@@ -2,6 +2,9 @@
 
 The transactions engine reads a CSV file of payment records, updates one account per client, and prints the final balance of every account.
 
+- [Engine design, payment rules and CSV format](design.md)
+- [Assumptions behind the design](assumptions.md)
+
 ## A quick example
 
 Input:
