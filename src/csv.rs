@@ -1,4 +1,4 @@
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::iter;
 use std::str;
 
@@ -8,8 +8,7 @@ use crate::account::Account;
 use crate::errors::{FatalError, Malformed};
 use crate::record::{ClientId, Record};
 
-mod input;
-use input::CsvInput;
+const MAX_RECORD_BYTES: usize = 64 * 1024;
 
 pub(crate) struct Csv;
 
@@ -77,6 +76,134 @@ impl Csv {
             )?;
         }
         output.flush()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FieldState {
+    Start,
+    Unquoted,
+    Quoted,
+    AfterQuote,
+}
+
+struct CsvInput<R> {
+    input: BufReader<R>,
+    line_number: u64,
+    after_cr: bool,
+    eof: bool,
+    bytes: Vec<u8>,
+    fields: ByteRecord,
+    field: Vec<u8>,
+}
+
+impl<R: Read> CsvInput<R> {
+    fn new(input: R) -> Self {
+        Self {
+            input: BufReader::new(input),
+            line_number: 0,
+            after_cr: false,
+            eof: false,
+            bytes: Vec::new(),
+            fields: ByteRecord::new(),
+            field: Vec::new(),
+        }
+    }
+
+    fn next(&mut self) -> Result<Option<InputRow<&ByteRecord>>, FatalError> {
+        while self
+            .read_line()
+            .map_err(|err| FatalError::Read(err.into()))?
+        {
+            self.line_number = self.line_number.saturating_add(1);
+            let parsed = self.decode();
+            if parsed.is_ok()
+                && self.fields.len() == 1
+                && str::from_utf8(self.fields.as_slice()).is_ok_and(|field| field.trim().is_empty())
+            {
+                continue;
+            }
+            return Ok(Some(InputRow {
+                line: self.line_number,
+                record: parsed.map(|()| &self.fields),
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Consumes one physical line, retaining one byte beyond the limit to
+    /// distinguish an oversized record from one exactly at the limit.
+    fn read_line(&mut self) -> io::Result<bool> {
+        self.bytes.clear();
+        while !self.eof {
+            let chunk = self.input.fill_buf()?;
+            if chunk.is_empty() {
+                self.eof = true;
+                return Ok(!self.bytes.is_empty());
+            }
+            if std::mem::take(&mut self.after_cr) && chunk.starts_with(b"\n") {
+                self.input.consume(1);
+                continue;
+            }
+            let end = chunk
+                .iter()
+                .position(|b| matches!(b, b'\r' | b'\n'))
+                .unwrap_or(chunk.len());
+            let keep = end.min(MAX_RECORD_BYTES + 1 - self.bytes.len());
+            self.bytes.extend_from_slice(&chunk[..keep]);
+            let ending = chunk.get(end).copied();
+            self.input.consume(end + usize::from(ending.is_some()));
+            if let Some(ending) = ending {
+                self.after_cr = ending == b'\r';
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn decode(&mut self) -> Result<(), Malformed> {
+        if self.bytes.len() > MAX_RECORD_BYTES {
+            return Err(Malformed::RecordTooLong(MAX_RECORD_BYTES));
+        }
+        let mut bytes = self.bytes.as_slice();
+        if self.line_number == 1 {
+            bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        }
+        self.fields.clear();
+        self.field.clear();
+
+        use FieldState::*;
+        let mut state = Start;
+        for &byte in bytes {
+            match (state, byte) {
+                (Start, b'"') => state = Quoted,
+                (Quoted, b'"') => state = AfterQuote,
+                (AfterQuote, b'"') => {
+                    self.field.push(b'"');
+                    state = Quoted;
+                }
+                (Quoted, _) => self.field.push(byte),
+                (_, b',') => {
+                    self.fields.push_field(&self.field);
+                    if self.fields.len() == Csv::HEADER.len() {
+                        return Err(Malformed::TooManyFields);
+                    }
+                    self.field.clear();
+                    state = Start;
+                }
+                (Unquoted, b'"') => return Err(Malformed::UnexpectedQuote),
+                (AfterQuote, _) => return Err(Malformed::TextAfterQuote),
+                (_, _) => {
+                    self.field.push(byte);
+                    state = Unquoted;
+                }
+            }
+        }
+        if matches!(state, Quoted) {
+            return Err(Malformed::UnclosedQuote);
+        }
+        self.fields.push_field(&self.field);
+        Ok(())
     }
 }
 
@@ -191,10 +318,7 @@ mod tests {
 
     #[test]
     fn invalid_header_is_fatal() {
-        let too_long = format!(
-            "type,client,tx,amount{}\n",
-            " ".repeat(input::MAX_RECORD_BYTES)
-        );
+        let too_long = format!("type,client,tx,amount{}\n", " ".repeat(MAX_RECORD_BYTES));
         let headers: &[&[u8]] = &[
             b"kind,client,tx,amount\n",
             b"type,client,tx\n",
@@ -215,17 +339,14 @@ mod tests {
     #[test]
     fn enforces_the_record_byte_limit_and_continues() {
         let start = "deposit,1,1,1";
-        let line = format!(
-            "{start}{}",
-            " ".repeat(input::MAX_RECORD_BYTES - start.len())
-        );
+        let line = format!("{start}{}", " ".repeat(MAX_RECORD_BYTES - start.len()));
         let input = format!("type,client,tx,amount\r\n{line} \r\n{line}\rdispute,1,1");
         let mut rows = Csv::records(input.as_bytes()).unwrap();
         let oversized = rows.next().unwrap().unwrap();
         assert_eq!(oversized.line, 2);
         assert_eq!(
             oversized.record,
-            Err(Malformed::RecordTooLong(input::MAX_RECORD_BYTES))
+            Err(Malformed::RecordTooLong(MAX_RECORD_BYTES))
         );
         assert!(matches!(
             rows.next().unwrap().unwrap().record.unwrap().kind,
